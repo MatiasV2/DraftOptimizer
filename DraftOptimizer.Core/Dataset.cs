@@ -114,7 +114,7 @@ public sealed class Dataset : IDisposable
         if (profile.EarlySkills == null || profile.SkillPriority == null || profile.ItemEvidence == null ||
             profile.EarlySkills.Any(s => s is not ("Q" or "W" or "E" or "R")) ||
             profile.SkillPriority.Any(s => s is not ("Q" or "W" or "E")) ||
-            profile.ItemEvidence.Any(e => e == null || e.ItemId <= 0 || e.Games < 200 || !double.IsFinite(e.Winrate) || e.Winrate is < 0 or > 1 ||
+            profile.ItemEvidence.Any(e => e == null || e.ItemId <= 0 || e.Games < (e.Slot is "early" or "winning" ? 1 : 200) || !double.IsFinite(e.Winrate) || e.Winrate is < 0 or > 1 ||
                 !double.IsFinite(e.ConfidenceLower) || !double.IsFinite(e.ConfidenceUpper) || e.ConfidenceLower < 0 || e.ConfidenceUpper > 1 || e.ConfidenceLower > e.ConfidenceUpper))
             throw new InvalidDataException("Habilidades o evidencia de objetos inválidas.");
         if (!requireRunes && profile.Perks.Length == 0) return;

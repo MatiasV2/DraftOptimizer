@@ -10,12 +10,19 @@ namespace DraftOptimizer;
 
 public sealed partial class MainWindow
 {
+    private static string StatisticsSourceLabel(string source) => System.Text.RegularExpressions.Regex.Replace(
+        source, @" · Wilson \d+(?:[.,]\d+)?%", "");
+
+    private void UpdateConfidenceLevelLabel() => ConfidenceLevelText.Text = $"Nivel de confianza estadística: {WinrateConfidence.LevelLabel}";
+
     private readonly DispatcherTimer _confidenceTimer = new() { Interval = TimeSpan.FromSeconds(30) };
     private bool _confidencePolling;
     private string ConfidenceCachePath => Path.Combine(_directory, "confidence-settings.json");
+    private string EarlyItemsCachePath => Path.Combine(_directory, "early-item-settings.json");
 
     private async Task InitializeConfidenceAsync()
     {
+        UpdateConfidenceLevelLabel();
         try
         {
             if (File.Exists(ConfidenceCachePath))
@@ -23,6 +30,14 @@ public sealed partial class MainWindow
         }
         catch (Exception ex) when (ex is IOException or JsonException or ArgumentOutOfRangeException) {
             ErrorLog.Write("MainWindow.RemoteConfidence", ex); }
+        try
+        {
+            if (File.Exists(EarlyItemsCachePath))
+                EarlyItemSettings.Configure(Json.Read<EarlyItemFilter>(await File.ReadAllTextAsync(EarlyItemsCachePath)));
+        }
+        catch (Exception ex) when (ex is IOException or JsonException or ArgumentOutOfRangeException) {
+            ErrorLog.Write("MainWindow.EarlyItemSettings", ex); }
+        UpdateConfidenceLevelLabel();
         _confidenceTimer.Tick += async (_, _) => await PollConfidenceAsync();
         Closed += (_, _) => _confidenceTimer.Stop();
         await PollConfidenceAsync();
@@ -43,15 +58,23 @@ public sealed partial class MainWindow
             if (response.StatusCode == HttpStatusCode.NotFound) return;
             response.EnsureSuccessStatusCode();
             using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(timeout.Token));
-            var field = document.RootElement.GetProperty("fields").GetProperty("confidencePercent");
-            double percent = field.TryGetProperty("doubleValue", out var number) ? number.GetDouble()
+            var fields = document.RootElement.GetProperty("fields");
+            var earlySettings = EarlyItemSettings.ReadFirestore(fields, EarlyItemSettings.Current);
+            double percent = WinrateConfidence.LevelPercent;
+            if (fields.TryGetProperty("confidencePercent", out var field))
+                percent = field.TryGetProperty("doubleValue", out var number) ? number.GetDouble()
                 : double.Parse(field.GetProperty("integerValue").GetString()!, System.Globalization.CultureInfo.InvariantCulture);
             bool changed = WinrateConfidence.Configure(percent);
+            UpdateConfidenceLevelLabel();
+            changed |= EarlyItemSettings.Configure(earlySettings);
             try
             {
                 var temporary = ConfidenceCachePath + ".tmp";
                 await File.WriteAllTextAsync(temporary, Json.Write(percent), timeout.Token);
                 File.Move(temporary, ConfidenceCachePath, true);
+                temporary = EarlyItemsCachePath + ".tmp";
+                await File.WriteAllTextAsync(temporary, Json.Write(earlySettings), timeout.Token);
+                File.Move(temporary, EarlyItemsCachePath, true);
             }
             catch (IOException) { }
             if (!changed) return;

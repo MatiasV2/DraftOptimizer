@@ -1,4 +1,5 @@
 using DraftOptimizer.Core;
+using System.Net;
 using System.Text.Json.Nodes;
 
 int passed = 0, failed = 0;
@@ -33,7 +34,7 @@ var summary = JsonNode.Parse("""
 {"pick":{"runes":{"page":{"pri":8100,"sec":8200},"set":{"pri":[8112,8126,8138,8106],"sec":[8226,8210],"mod":[5008,5008,5001]}},"items":{"start":{"set":[1056,2003,2003]},"core":{"set":[6655,3020,3089]},"item4":[{"id":3157}],"item5":[],"item6":[]}}}
 """)!;
 var built = LolalyticsProvider.ParseSummary(summary, 103, Role.Middle, "16.22");
-Check(built.Perks.Length == 9 && built.Blocks[0].Items.Count(x => x == 2003) == 2 && built.Blocks[1].Items.SequenceEqual([6655, 3020, 3089]), "Parser conserva orden de compra y cantidades");
+Check(built.Perks.Length == 9 && built.Blocks.Count == 1 && built.Blocks[0].Items.SequenceEqual([1056, 2003, 2003]), "Parser conserva los objetos iniciales y omite el núcleo de Lolalytics");
 Reject(() => LolalyticsProvider.ParsePage("<html>challenge</html>", 103, Role.Middle, "16.22"), "No inventa builds ante bloqueo del proveedor");
 Check(Roles.TryParse("utility", out var support) && support == Role.Support, "Convierte utility de LCU a Support");
 using var contextData = new Dataset("""
@@ -88,6 +89,22 @@ Check(itemDocument["itemSets"]!.AsArray().Count == 2 && itemDocument["itemSets"]
 Check(itemDocument["itemSets"]![1]!["blocks"]![0]!["items"]![1]!["count"]!.GetValue<int>() == 2, "Conjunto de League agrupa las dos pociones");
 await lcu.ImportItemsAsync(profile, data);
 Check(handler.Writes.Last().Body["itemSets"]!.AsArray().Count == 2, "Reimportar el perfil no duplica conjuntos");
+var retryHandler = new FakeLeague { MaxImportedItemEntries = 1 };
+using var retryLcu = new LcuClient(new HttpClient(retryHandler) { BaseAddress = new Uri("https://127.0.0.1:29999/") });
+var retryProfile = new BuildProfile
+{
+    ChampionId = 103,
+    Blocks = [profile.Blocks[0], new() { Name = "Núcleo · más popular", Items = [6655] }, new() { Name = "Más tarde", Items = [1056] }]
+};
+await retryLcu.ImportItemsAsync(retryProfile, data);
+var retryBlocks = retryHandler.Writes.Select(write => write.Body["itemSets"]![1]!["blocks"]!.AsArray()).ToArray();
+Check(retryBlocks[0].Count == 2 && retryBlocks[0][1]!["type"]!.GetValue<string>() == "Más tarde", "El primer envío omite el núcleo de un perfil anterior");
+Check(retryBlocks.Length == 3 && retryBlocks[0].Count == 2 && retryBlocks[1].Count == 1 &&
+    retryBlocks[1][0]!["items"]!.AsArray().Count == 2 &&
+    retryBlocks[2][0]!["items"]!.AsArray().Count == 1 && retryBlocks[2][0]!["items"]![0]!["id"]!.GetValue<string>() == "1056" &&
+    retryHandler.Writes.All(write => write.Body["itemSets"]![0]!["uid"]!.GetValue<string>() == "other-app") &&
+    retryProfile.Blocks.Count == 3 && retryProfile.Blocks[0].Items.Length == 3,
+    "HTTP 413 quita la última entrada por intento y conserva el perfil local y los conjuntos ajenos");
 handler.ChampionId = 1;
 writeCount = handler.Writes.Count;
 try { await lcu.ImportRunesAsync(profile, data); throw new Exception("Perfil de otro campeón aceptado"); } catch (InvalidOperationException) { }
@@ -183,6 +200,10 @@ sealed class FakeLeague : HttpMessageHandler
     public string Phase { get; set; } = "ChampSelect";
     public bool Completed { get; set; }
     public Action? OnPages { get; set; }
+    public long SummonerId { get; set; } = 7;
+    public string RunePages { get; set; } = """[{"id":99,"name":"No tocar","isEditable":true},{"id":42,"name":"DraftOptimizer","isEditable":true}]""";
+    public bool RejectRuneCreation { get; set; }
+    public int MaxImportedItemEntries { get; set; } = int.MaxValue;
     public HashSet<int> Available { get; set; } = [103];
     public Action? OnPickable { get; set; }
     public List<(string Method, string Path, JsonNode Body)> Writes { get; } = [];
@@ -194,7 +215,15 @@ sealed class FakeLeague : HttpMessageHandler
         {
             var body = request.Content == null ? new JsonObject() : JsonNode.Parse(await request.Content.ReadAsStringAsync(ct))!;
             Writes.Add((request.Method.Method, path, body));
-            if (path.EndsWith("/sets")) _sets = body.ToJsonString();
+            if (RejectRuneCreation && request.Method == HttpMethod.Post && path == "/lol-perks/v1/pages")
+                return new(System.Net.HttpStatusCode.BadRequest) { Content = new StringContent("{\"message\":\"Maximum pages reached\"}") };
+            if (path.EndsWith("/sets"))
+            {
+                var imported = body["itemSets"]!.AsArray().Last()!;
+                if (imported["blocks"]!.AsArray().Sum(block => block!["items"]!.AsArray().Count) > MaxImportedItemEntries)
+                    return new(HttpStatusCode.RequestEntityTooLarge);
+                _sets = body.ToJsonString();
+            }
             if (ActionType == "ban" && request.Method == HttpMethod.Patch && path.EndsWith($"/actions/{ActionId}"))
             {
                 HoveredChampion = body["championId"]!.GetValue<int>();
@@ -209,14 +238,14 @@ sealed class FakeLeague : HttpMessageHandler
             "/lol-champ-select/v1/pickable-champion-ids" or "/lol-champ-select/v1/bannable-champion-ids" => ReadAvailability(),
             "/lol-champ-select/v1/all-grid-champions" => """[{"id":103,"positionsFavorited":["MIDDLE","UTILITY","MIDDLE"]},{"id":238,"positionsFavorited":["middle","unknown"]},{"id":99,"positionsFavorited":[]}]""",
             "/lol-perks/v1/pages" => ReadPages(),
-            "/lol-summoner/v1/current-summoner" => """{"summonerId":7}""",
+            "/lol-summoner/v1/current-summoner" => Json.Write(new { summonerId = SummonerId }),
             "/lol-item-sets/v1/item-sets/7/sets" => _sets,
             _ => throw new Exception("Endpoint inesperado: " + path)
         };
         return new(System.Net.HttpStatusCode.OK) { Content = new StringContent(result, System.Text.Encoding.UTF8, "application/json") };
     }
     private string ReadAvailability() { OnPickable?.Invoke(); return Json.Write(Available); }
-    private string ReadPages() { OnPages?.Invoke(); return """[{"id":99,"name":"No tocar","isEditable":true},{"id":42,"name":"DraftOptimizer","isEditable":true}]"""; }
+    private string ReadPages() { OnPages?.Invoke(); return RunePages; }
 }
 
 

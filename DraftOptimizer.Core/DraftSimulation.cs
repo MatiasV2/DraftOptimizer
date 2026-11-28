@@ -20,6 +20,43 @@ public sealed class DraftSimulation
     }
     public void Undo() { if (_picks.Count > 0) _picks.RemoveAt(_picks.Count - 1); }
     public void Reset() => _picks.Clear();
+    public static DraftSession FromClient(DraftSession draft)
+    {
+        var pickActions = draft.Actions.SelectMany(group => group)
+            .Where(action => action.Type == "pick").OrderBy(action => action.Id).ToArray();
+        var completed = pickActions.Where(action => action.Completed && action.ChampionId > 0)
+            .GroupBy(action => action.ActorCellId).ToDictionary(group => group.Key, group => group.Last());
+        var pending = pickActions.Where(action => !action.Completed).Select(action => action.ActorCellId).ToHashSet();
+
+        List<Player> OrderedPicks(IEnumerable<Player> team) => team
+            .Select(player =>
+            {
+                var action = completed.GetValueOrDefault(player.CellId);
+                var championId = draft.IsFinalization && player.ChampionId > 0 ? player.ChampionId
+                    : action?.ChampionId ?? (pending.Contains(player.CellId) ? 0 : player.ChampionId);
+                return (Order: action?.Id ?? int.MaxValue, Player: new Player
+                {
+                    CellId = player.CellId,
+                    ChampionId = championId,
+                    AssignedPosition = player.AssignedPosition
+                });
+            })
+            .Where(pick => pick.Player.ChampionId > 0)
+            .OrderBy(pick => pick.Order)
+            .Select(pick => pick.Player).ToList();
+
+        return new DraftSession
+        {
+            GameId = draft.GameId,
+            // Comparing a role replaces that slot, regardless of who is using the simulator.
+            LocalPlayerCellId = -1,
+            MyTeam = OrderedPicks(draft.MyTeam),
+            TheirTeam = OrderedPicks(draft.TheirTeam),
+            Actions = [draft.Actions.SelectMany(group => group)
+                .Where(action => action.Type == "ban" && action.Completed && action.ChampionId > 0).ToList()]
+        };
+    }
+
     public DraftSession Session(int side)
     {
         if (side is not (0 or 1)) throw new ArgumentOutOfRangeException(nameof(side));

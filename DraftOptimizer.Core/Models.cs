@@ -64,6 +64,16 @@ public sealed record BuildOption(BuildProfile Profile, double? RuneWinrate, int?
     double? BuildWinrate, int? BuildGames, WinrateInterval? BuildConfidence, double ConfidenceScore);
 public sealed record BuildRecommendationOptions(BuildOption Popular, BuildOption HighestWinrate)
 {
+    internal System.Text.Json.Nodes.JsonObject? IndividualRuneStats { get; init; }
+
+    public BuildOption? MostReliableRunes => (Popular.RuneConfidence, HighestWinrate.RuneConfidence) switch
+    {
+        (null, null) => null,
+        (null, _) => HighestWinrate,
+        (_, null) => Popular,
+        ({ } popular, { } highest) => highest.Lower > popular.Lower ? HighestWinrate : Popular
+    };
+
     // The conservative lower bound decides the initial choice; ties favor the popular option.
     public BuildOption Recommended => HighestWinrate.ConfidenceScore > Popular.ConfidenceScore ? HighestWinrate : Popular;
 }

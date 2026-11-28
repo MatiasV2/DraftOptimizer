@@ -88,7 +88,7 @@
           <Image Source="DraftOptimizerIcon.png" Width="48" Height="48" VerticalAlignment="Center" />
           <StackPanel Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center">
             <TextBlock Text="DRAFT OPTIMIZER" FontSize="21" FontWeight="Bold" />
-            <TextBlock Text="Elige con confianza. Prepara tu partida." Foreground="#A6B5C9" FontSize="13" Margin="0,5,0,0" />
+            <TextBlock x:Name="ConfidenceLevelText" Foreground="#A6B5C9" FontSize="12" Margin="0,5,0,0" ToolTip="Nivel utilizado para calcular los intervalos y límites estadísticos. Se actualiza desde Firestore." />
           </StackPanel>
         </Grid>
         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
@@ -258,6 +258,9 @@
                 <TextBlock x:Name="BuildOptionsStatus" Text="Selecciona un campeón para comparar opciones." FontSize="12" Foreground="#A6B5C9" TextWrapping="Wrap" Margin="0,5,0,0" />
                 <RadioButton x:Name="PopularBuildOption" GroupName="DraftBuildOption" Visibility="Collapsed" Checked="BuildOptionChanged" Margin="0,5,0,0" />
                 <RadioButton x:Name="HighWinrateBuildOption" GroupName="DraftBuildOption" Visibility="Collapsed" Checked="BuildOptionChanged" Margin="0,5,0,0" />
+                <Button x:Name="ExperimentalRuneButton" Content="Generar runas por confianza" Visibility="Collapsed" Click="GenerateExperimentalRunes" HorizontalAlignment="Left" Margin="0,5,0,0" />
+                <RadioButton x:Name="ExperimentalRuneOption" GroupName="DraftBuildOption" Visibility="Collapsed" Checked="BuildOptionChanged" Margin="0,5,0,0" />
+                <TextBlock x:Name="ExperimentalRuneStatus" Visibility="Collapsed" TextWrapping="Wrap" FontSize="12" Margin="0,4,0,0" />
                 <TextBlock x:Name="PersonalBuildOptionsTitle" Text="Mis perfiles" FontSize="14" FontWeight="SemiBold" Visibility="Collapsed" Margin="0,5,0,0" />
                 <StackPanel x:Name="PersonalBuildOptions" Margin="0,5,0,0" />
                 <Border Height="1" Background="#29384B" Margin="0,5,0,0" />
@@ -549,49 +552,90 @@
       </TabItem>
       <TabItem x:Name="SimulationTab" Header="Simulación">
         <Grid Margin="4,10,4,4">
+          <Grid.Resources>
+            <DataTemplate x:Key="SimulationTeamPick">
+              <StackPanel Margin="0,0,0,6" HorizontalAlignment="Center" AutomationProperties.Name="{Binding Name}">
+                <Border Width="96" Height="96" Background="#0D1520">
+                  <Image Source="{Binding Portrait}" Stretch="Uniform" />
+                </Border>
+                <TextBlock Text="{Binding Position}" TextAlignment="Center" FontSize="11" Foreground="#CED9E8" Margin="0,3,0,0" />
+              </StackPanel>
+            </DataTemplate>
+          </Grid.Resources>
           <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
           </Grid.RowDefinitions>
-          <Border Background="#121C2A" CornerRadius="12" Padding="12">
-            <Grid>
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="150" />
-                <ColumnDefinition />
-                <ColumnDefinition Width="Auto" />
-              </Grid.ColumnDefinitions>
-              <StackPanel Margin="0,3,8,3">
-                <TextBlock Text="Línea" Margin="0,0,0,3" />
-                <ComboBox x:Name="SimulationRoleBox" VerticalAlignment="Bottom" SelectionChanged="SimulationRoleChanged" AutomationProperties.Name="Línea" Margin="0,5,0,0" />
-              </StackPanel>
-              <StackPanel Grid.Column="1" Margin="0,3,8,3">
-                <TextBlock Text="Buscar campeón" Margin="0,0,0,3" />
-                <TextBox x:Name="SimulationSearchBox" TextChanged="SimulationSearchChanged" AutomationProperties.Name="Buscar campeón" Margin="0,5,0,0" />
-              </StackPanel>
-              <ToggleButton x:Name="SimulationPortraitToggle" Style="{StaticResource PortraitSwitch}" Grid.Column="2" Content="Retratos" Checked="SimulationPortraitToggled" Unchecked="SimulationPortraitToggled" VerticalAlignment="Center" />
-            </Grid>
-          </Border>
-          <TextBlock x:Name="SimulationTurnText" Grid.Row="1" TextWrapping="Wrap" />
-          <Grid Grid.Row="2" Margin="0,8,0,0">
+          <StackPanel Margin="0,0,0,8">
+            <CheckBox x:Name="SimulationSyncBox" Content="Sincronizar con el cliente de League"
+                      Checked="SimulationSyncChanged" Unchecked="SimulationSyncChanged" />
+            <TextBlock x:Name="SimulationTurnText" TextWrapping="Wrap" Margin="0,4,0,0" />
+          </StackPanel>
+          <Grid Grid.Row="1">
             <Grid.ColumnDefinitions>
-              <ColumnDefinition />
-              <ColumnDefinition />
+              <ColumnDefinition Width="Auto" />
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <Border Background="#11231F" CornerRadius="10" Margin="12">
-              <TextBlock x:Name="SimulationBlueText" TextWrapping="Wrap" />
+            <Border Background="#112435" CornerRadius="10" Padding="8" VerticalAlignment="Top" MinWidth="112">
+              <DockPanel>
+                <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                  <TextBlock x:Name="SimulationBlueHeading" Text="Equipo azul" FontWeight="SemiBold" />
+                  <TextBlock x:Name="SimulationBlueWinrate" Text="—" Foreground="#A6B5C9" FontSize="18" FontWeight="SemiBold" AutomationProperties.HelpText="Probabilidad de victoria estimada" />
+                </StackPanel>
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                  <ItemsControl x:Name="SimulationBluePicks" ItemTemplate="{StaticResource SimulationTeamPick}" />
+                </ScrollViewer>
+              </DockPanel>
             </Border>
-            <Border Grid.Column="1" Background="#251820" CornerRadius="10" Padding="12">
-              <TextBlock x:Name="SimulationRedText" TextWrapping="Wrap" />
+            <Grid Grid.Column="1" Margin="8,0">
+              <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+              </Grid.RowDefinitions>
+              <Border Background="#121C2A" CornerRadius="10" Padding="8">
+                <Grid>
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="112" />
+                    <ColumnDefinition />
+                    <ColumnDefinition Width="Auto" />
+                  </Grid.ColumnDefinitions>
+                  <StackPanel Margin="0,0,8,0">
+                    <TextBlock Text="Línea a evaluar" />
+                    <ComboBox x:Name="SimulationRoleBox" DisplayMemberPath="Label" SelectionChanged="SimulationRoleChanged"
+                              AutomationProperties.Name="Línea a evaluar" Margin="0,5,0,0" />
+                  </StackPanel>
+                  <StackPanel Grid.Column="1" Margin="0,0,8,0">
+                    <TextBlock Text="Buscar campeón" />
+                    <TextBox x:Name="SimulationSearchBox" TextChanged="SimulationSearchChanged"
+                             AutomationProperties.Name="Buscar campeón" Margin="0,5,0,0" />
+                  </StackPanel>
+                  <ToggleButton x:Name="SimulationPortraitToggle" Style="{StaticResource PortraitSwitch}" Grid.Column="2"
+                                Content="Retratos" Checked="SimulationPortraitToggled" Unchecked="SimulationPortraitToggled" VerticalAlignment="Center" />
+                </Grid>
+              </Border>
+              <ListBox x:Name="SimulationCandidates" MouseDoubleClick="SimulationCandidateDoubleClick" Grid.Row="1" Margin="0,8,0,0" Background="#0D1520"
+                       ScrollViewer.HorizontalScrollBarVisibility="Disabled" VirtualizingPanel.VirtualizationMode="Recycling"
+                       SelectionMode="Single" ItemTemplate="{StaticResource ChampionRowTemplate}"
+                       ItemsPanel="{StaticResource ChampionRowsPanel}" ItemContainerStyle="{StaticResource ChampionContainerStyle}" />
+            </Grid>
+            <Border Grid.Column="2" Background="#281B26" CornerRadius="10" Padding="8" VerticalAlignment="Top" MinWidth="112">
+              <DockPanel>
+                <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                  <TextBlock x:Name="SimulationRedHeading" Text="Equipo rojo" FontWeight="SemiBold" />
+                  <TextBlock x:Name="SimulationRedWinrate" Text="—" Foreground="#A6B5C9" FontSize="18" FontWeight="SemiBold" AutomationProperties.HelpText="Probabilidad de victoria estimada" />
+                </StackPanel>
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                  <ItemsControl x:Name="SimulationRedPicks" ItemTemplate="{StaticResource SimulationTeamPick}" />
+                </ScrollViewer>
+              </DockPanel>
             </Border>
           </Grid>
-          <ListBox x:Name="SimulationCandidates" Background="#0D1520" ScrollViewer.HorizontalScrollBarVisibility="Disabled" VirtualizingPanel.VirtualizationMode="Recycling" Grid.Row="3" Margin="0,8" SelectionMode="Single" ItemTemplate="{StaticResource ChampionRowTemplate}" ItemsPanel="{StaticResource ChampionRowsPanel}" ItemContainerStyle="{StaticResource ChampionContainerStyle}" />
-          <Border Grid.Row="4" Background="#121C2A" CornerRadius="12" Padding="12">
+          <Border Grid.Row="2" Background="#121C2A" CornerRadius="10" Padding="12" Margin="0,8,0,0">
             <StackPanel>
               <TextBlock x:Name="SimulationMetricText" TextWrapping="Wrap" />
-              <StackPanel Orientation="Horizontal" Margin="0,5,0,0">
+              <StackPanel x:Name="SimulationManualActions" Orientation="Horizontal" Margin="0,5,0,0">
                 <Button x:Name="SimulationPickButton" Content="Confirmar pick simulado" Click="SimulationPickClick" />
                 <Button Content="Deshacer" Click="SimulationUndoClick" />
                 <Button Content="Reiniciar" Click="SimulationResetClick" />

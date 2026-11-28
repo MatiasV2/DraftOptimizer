@@ -1,0 +1,59 @@
+name: Microsoft Store MSIX
+
+on:
+  workflow_dispatch:
+    inputs:
+      package_version:
+        description: 'Store version (four components, final component 0, e.g. 0.2.0.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+      STORE_IDENTITY_NAME: ${{ vars.STORE_IDENTITY_NAME || 'MattPublisher.DraftOptimizer' }}
+      STORE_PUBLISHER: ${{ vars.STORE_PUBLISHER || 'CN=59AED0A7-0E86-4AD7-AC9B-E2A187A9F399' }}
+      STORE_PUBLISHER_DISPLAY_NAME: ${{ vars.STORE_PUBLISHER_DISPLAY_NAME || 'MattPublisher' }}
+      PACKAGE_VERSION: ${{ inputs.package_version }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check Store identity
+        run: |
+          foreach ($name in 'STORE_IDENTITY_NAME','STORE_PUBLISHER','STORE_PUBLISHER_DISPLAY_NAME') {
+            if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) {
+              throw "Configure repository variable $name from Partner Center Product identity."
+            }
+          }
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Build and test
+        run: |
+          dotnet build DraftOptimizer.slnx -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet DraftOptimizer.Tests/bin/Release/net8.0/DraftOptimizer.Tests.dll
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Create unsigned Store package
+        run: |
+          ./packaging/store/Build-StorePackage.ps1 -IdentityName $env:STORE_IDENTITY_NAME -Publisher $env:STORE_PUBLISHER -PublisherDisplayName $env:STORE_PUBLISHER_DISPLAY_NAME -PackageVersion $env:PACKAGE_VERSION
+      - name: Upload package for Partner Center
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: DraftOptimizer-Microsoft-Store
+          path: |
+            artifacts/store/*.msix
+            artifacts/store/*.msix.sha256
+          compression-level: 0
+          if-no-files-found: error

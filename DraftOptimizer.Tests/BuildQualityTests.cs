@@ -17,6 +17,102 @@ static class BuildQualityTests
         var fixture = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory,"Fixtures","LolalyticsBuildD2.json")))!;
         var profile = LolalyticsProvider.ParseSummary(fixture["summary"]!,103,Role.Middle,"16.22",fixture["details"]);
         data.Validate(profile);
+        var paths = data.Choices("runePathData").Select(path => path.Id).ToArray();
+        var primaryPath = profile.PrimaryStyleId;
+        var secondaryPath = profile.SubStyleId;
+        var keystone = data.Runes(primaryPath, 0).First();
+        var competingKeystone = paths.Where(path => path != primaryPath).SelectMany(path => data.Runes(path, 0)).First();
+        var overview = new JsonObject
+        {
+            [keystone.Id.ToString()] = JsonNode.Parse("[[35,54,12000]]"),
+            [competingKeystone.Id.ToString()] = JsonNode.Parse("[[2,61,200]]")
+        };
+        check(LolalyticsProvider.SelectKeystone(data, overview) == (primaryPath, keystone),
+            "Las piedras angulares se comparan entre todas las ramas por Wilson, no por winrate bruto");
+        var filteredRuneStats = new JsonObject { [keystone.Id.ToString()] = JsonNode.Parse("[[100,54,12000]]") };
+        foreach (var slot in Enumerable.Range(1, 3))
+        {
+            foreach (var rune in data.Runes(primaryPath, slot))
+                filteredRuneStats[rune.Id.ToString()] = JsonNode.Parse("[[50,54,6000]]");
+            foreach (var rune in data.Runes(secondaryPath, slot))
+                filteredRuneStats[rune.Id.ToString()] = JsonNode.Parse("[[0,0,0],[50,54,6000]]");
+        }
+        foreach (var slot in Enumerable.Range(0, 3))
+        {
+            var shard = data.Shards(slot).First();
+            filteredRuneStats[shard.Id.ToString() + (slot == 1 ? "f" : "")] = JsonNode.Parse("[[50,54,6000]]");
+        }
+        var assembled = LolalyticsProvider.AssembleRunePage(data, profile, primaryPath, keystone.Id, filteredRuneStats);
+        check(assembled.Perks.Length == 9 && assembled.Perks[0] == keystone.Id &&
+            assembled.Perks.Skip(4).Take(2).Select(data.RuneSlot).Distinct().Count() == 2 &&
+            assembled.SubStyleId == secondaryPath && assembled.Id != profile.Id && assembled.Blocks.Count == profile.Blocks.Count,
+            "La página experimental completa las nueve runas válidas y conserva los objetos del perfil base");
+        filteredRuneStats[competingKeystone.Id.ToString()] = overview[competingKeystone.Id.ToString()]!.DeepClone();
+        try
+        {
+            LolalyticsProvider.AssembleRunePage(data, profile, primaryPath, keystone.Id, filteredRuneStats);
+            check(false, "Rechaza muestras de otras piedras angulares en la respuesta filtrada");
+        }
+        catch (InvalidDataException) { check(true, "Rechaza muestras de otras piedras angulares en la respuesta filtrada"); }
+
+        var expandedDetails = fixture["details"]!.DeepClone();
+        expandedDetails["earlyItem"] = JsonNode.Parse("[[1052,55,0,1000],[2003,50,0,200],[3089,90,0,100],[3020,60,0,1000],[1082,60,0,199]]");
+        // Exclude every candidate in the source tables, including those not selected for display.
+        expandedDetails["item1"]!.AsArray().Add(JsonNode.Parse("[3089,20,0,1]"));
+        expandedDetails["boots"]!.AsArray().Add(JsonNode.Parse("[3020,60,0,1000]"));
+        expandedDetails["winningItem"] = JsonNode.Parse("[[3089,99,0,100],[3157,50,0,10000],[3135,49,0,1000],[3116,45,0,1000],[3102,40,0,1],[3041,98,0,100]]");
+        var expanded = LolalyticsProvider.ParseSummary(fixture["summary"]!,103,Role.Middle,"16.22",expandedDetails);
+        data.Validate(expanded);
+        var earlyIndex = expanded.Blocks.FindIndex(b => b.Name == "Objetos tempranos");
+        var winningIndex = expanded.Blocks.FindIndex(b => b.Name.StartsWith("Objetos ganadores"));
+        check(earlyIndex > 0 && expanded.Blocks.Take(earlyIndex).All(b => b.Name.StartsWith("Inicio")) &&
+            earlyIndex < expanded.Blocks.FindIndex(b => b.Name == "Botas") &&
+            expanded.Blocks[earlyIndex].Items.Order().SequenceEqual(new[] {1052,2003}.Order()),
+            "Early items siguen a los iniciales y excluyen todas las alternativas de objeto 1 y botas");
+        var winners = expanded.ItemEvidence.Where(x => x.Slot == "winning").ToList();
+        check(winningIndex > 0 && expanded.Blocks[winningIndex-1].Name.StartsWith("Objeto 2") &&
+            !expanded.Blocks.Any(b => b.Name.StartsWith("Objeto 3") || b.Name.StartsWith("Objeto 4") || b.Name.StartsWith("Objeto 5")) &&
+            winners.Count == 5 && winners[0].ItemId == 3089 &&
+            winners.Zip(winners.Skip(1)).All(x => x.First.ConfidenceLower >= x.Second.ConfidenceLower),
+            "Winning items siguen al objeto 2 por confianza y respetan el corte relativo al quinto puesto");
+        var winningCandidates = new (int Id, double Winrate, int Games)[] {
+            (1,.70,10000),(2,.65,10000),(3,.60,10000),(4,.58,10000),(5,.56,10000),
+            (6,.54,10000),(7,.40,10000),(8,1,1) };
+        check(BuildItemConfidence.RankWinning(winningCandidates).Select(x => x.ItemId).SequenceEqual([1,2,3,4,5,6]),
+            "Winning items incluyen los cinco mejores y todos los adicionales a menos de cinco puntos de confianza del quinto");
+        check(BuildItemConfidence.RankWinning(winningCandidates.Select(x => (x.Id,.30,x.Games))).Count == 7,
+            "Incluye objetos con confianza similar al quinto aunque todos estén por debajo del 48%");
+        check(BuildItemConfidence.RankWinning(winningCandidates.Take(3)).Count == 3 &&
+            BuildItemConfidence.RankWinning([]).Count == 0,
+            "Winning items admiten menos de cinco candidatos y listas vacías");
+        var mejaiCandidates = winningCandidates.Select(x => (x.Id == 1 ? 3041 : x.Id, x.Winrate, x.Games));
+        check(BuildItemConfidence.RankWinning(mejaiCandidates.Select(x => (x.Item1,x.Item1 == 3041 ? .35 : .30,x.Games))).Count == 7,
+            "Mejai sigue el mismo corte relativo que los demás objetos ganadores");
+        var expandedClone = Json.Read<BuildProfile>(Json.Write(expanded));
+        data.Validate(expandedClone);
+        check(expandedClone.ItemEvidence.SequenceEqual(expanded.ItemEvidence),
+            "Los perfiles conservan la evidencia de early y winning items incluso con una partida");
+        var previousEarlySettings = EarlyItemSettings.Current;
+        try
+        {
+            using var remote = System.Text.Json.JsonDocument.Parse("""{"earlyItemPickPercent":{"doubleValue":10},"earlyItemMinimumGames":{"integerValue":"300"}}""");
+            var setting = EarlyItemSettings.ReadFirestore(remote.RootElement, previousEarlySettings);
+            check(setting.RequiredGames(25000) == 2500 && setting.RequiredGames(1000) == 300,
+                "Firestore configura el porcentaje y el piso de partidas de early items sin límite superior");
+            EarlyItemSettings.Configure(setting);
+            expandedDetails["championGames"] = 10000;
+            var filtered = LolalyticsProvider.ParseSummary(fixture["summary"]!,103,Role.Middle,"16.22",expandedDetails);
+            check(filtered.Blocks.Single(b => b.Name == "Objetos tempranos").Items.SequenceEqual([1052]) &&
+                filtered.ItemEvidence.Where(e => e.Slot == "winning").SequenceEqual(winners),
+                "El filtro remoto usa partidas del campeón, incluye el umbral y no cambia los objetos ganadores");
+            using var missing = System.Text.Json.JsonDocument.Parse("{}");
+            check(EarlyItemSettings.ReadFirestore(missing.RootElement, setting) == setting &&
+                Json.Read<EarlyItemFilter>(Json.Write(setting)) == setting,
+                "Campos ausentes conservan la configuración anterior y la caché permite restaurarla");
+            try { EarlyItemSettings.Configure(new(double.NaN, 200)); check(false,"Rechaza filtros inválidos"); }
+            catch (ArgumentOutOfRangeException) { check(EarlyItemSettings.Current == setting,"Rechaza filtros inválidos sin perder el último válido"); }
+        }
+        finally { EarlyItemSettings.Configure(previousEarlySettings); }
         var noBootsDetails = fixture["details"]!.DeepClone();
         noBootsDetails["boots"]!.AsArray().Insert(0, JsonNode.Parse("[9999,99,0,10000]"));
         var noBoots = LolalyticsProvider.ParseSummary(fixture["summary"]!, 103, Role.Middle, "16.22", noBootsDetails);
@@ -48,6 +144,24 @@ static class BuildQualityTests
         check(options.Popular.Profile.SpellsFor(FlashKey.Profile) == (4, 14) &&
             options.HighestWinrate.Profile.SpellsFor(FlashKey.F) == (12, 4),
             "Cada opción de Lolalytics carga su pareja de hechizos y acepta IDs numéricos o de texto");
+        var runeVariants = fixture["summary"]!.DeepClone();
+        runeVariants["pick"]!["runes"]!["wr"] = 54;
+        runeVariants["pick"]!["runes"]!["n"] = 12000;
+        runeVariants["win"]!["runes"]!["wr"] = 60;
+        runeVariants["win"]!["runes"]!["n"] = 25;
+        var runeOptions = LolalyticsProvider.ParseBuildOptions(runeVariants, 103, Role.Middle, "16.22", fixture["details"]);
+        check(ReferenceEquals(runeOptions.MostReliableRunes, runeOptions.Popular) &&
+            runeOptions.HighestWinrate.RuneWinrate > runeOptions.Popular.RuneWinrate,
+            "La página con mayor muestra supera al winrate alto de una muestra pequeña");
+        runeVariants["win"]!["runes"]!["n"] = 4000;
+        runeOptions = LolalyticsProvider.ParseBuildOptions(runeVariants, 103, Role.Middle, "16.22", fixture["details"]);
+        check(ReferenceEquals(runeOptions.MostReliableRunes, runeOptions.HighestWinrate),
+            "Un winrate alto con muestra suficiente puede tener el mayor límite inferior para runas");
+        runeVariants["win"]!["runes"]!["wr"] = "NaN";
+        runeOptions = LolalyticsProvider.ParseBuildOptions(runeVariants, 103, Role.Middle, "16.22", fixture["details"]);
+        check(ReferenceEquals(runeOptions.MostReliableRunes, runeOptions.Popular) && runeOptions.HighestWinrate.RuneConfidence == null,
+            "Las runas sin estadística válida no compiten aunque existan estadísticas de objetos");
+
         spellVariants["win"]!["sums"] = JsonNode.Parse("""{"ids":[4,32]}""");
         check(LolalyticsProvider.ParseSummary(spellVariants, 103, Role.Middle, "16.22", variant: "win").Spell2Id == 14 &&
             LolalyticsProvider.ParseSummary(spellVariants, 103, Role.Middle, "16.22", isAram: true, variant: "win").Spell2Id == 32,
@@ -96,5 +210,22 @@ static class BuildQualityTests
         handler.GameId++;
         try { await lcu.ImportSummonerSpellsAsync(profile, data, target: target); } catch (InvalidOperationException) { }
         check(handler.Writes.Count == writes, "El cambio de partida impide aplicar hechizos automáticamente");
+        handler.GameId = target.GameId;
+        handler.SummonerId = 8;
+        handler.RunePages = """[{"id":99,"name":"Personal","isEditable":true},{"id":43,"name":"DraftOptimizer ARAM","isEditable":true}]""";
+        await lcu.ImportRunesAsync(profile,data,target:target);
+        check(handler.Writes.Last().Method == "PUT" && handler.Writes.Last().Path.EndsWith("/pages/43"),
+            "Al cambiar de cuenta reutiliza la página propia del otro modo sin crear una página adicional");
+        handler.RunePages = """[{"id":99,"name":"Personal","isEditable":true}]""";
+        handler.RejectRuneCreation = true;
+        var beforeFull = handler.Writes.Count;
+        try { await lcu.ImportRunesAsync(profile,data,target:target); check(false,"Explica el rechazo de crear página"); }
+        catch (HttpRequestException ex) { check(ex.StatusCode == System.Net.HttpStatusCode.BadRequest && ex.Message.Contains("espacio libre"),
+            "El rechazo de creación explica el espacio de páginas y conserva HTTP 400 sin reintentos transitorios"); }
+        check(handler.Writes.Skip(beforeFull).All(w => w.Method == "POST"), "Una cuenta con páginas ocupadas no provoca cambios ni borrados de páginas personales");
+        handler.OnPages = () => handler.SummonerId++;
+        beforeFull = handler.Writes.Count;
+        try { await lcu.ImportRunesAsync(profile,data,target:target); check(false,"Detecta cambio durante lectura de runas"); }
+        catch (InvalidOperationException) { check(handler.Writes.Count == beforeFull,"Cambiar de cuenta durante la lectura cancela el envío de runas"); }
     }
 }

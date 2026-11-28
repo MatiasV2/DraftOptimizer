@@ -227,6 +227,11 @@ public sealed class LcuClient : IDisposable
         var pages = await SendAsync(HttpMethod.Get, "lol-perks/v1/pages", null, ct);
         var runePageName = profile.IsAram ? "DraftOptimizer ARAM" : "DraftOptimizer";
         var existing = pages.EnumerateArray().FirstOrDefault(x => x.TryGetProperty("name", out var n) && n.GetString() == runePageName && x.TryGetProperty("isEditable", out var edit) && edit.GetBoolean());
+        // Reuse only our own page across game modes; never replace a personal page.
+        if (existing.ValueKind != JsonValueKind.Object)
+            existing = pages.EnumerateArray().FirstOrDefault(x => x.TryGetProperty("name", out var n) &&
+                n.GetString() is "DraftOptimizer" or "DraftOptimizer ARAM" &&
+                x.TryGetProperty("isEditable", out var edit) && edit.GetBoolean());
         var payload = new { name = runePageName, primaryStyleId = profile.PrimaryStyleId, subStyleId = profile.SubStyleId, selectedPerkIds = profile.Perks, current = true };
         await EnsureProfileChampionAsync(profile, ct, target);
         await EnsureCurrentSummonerAsync(summonerId, ct);
@@ -236,7 +241,7 @@ public sealed class LcuClient : IDisposable
             await SendAsync(HttpMethod.Post, "lol-perks/v1/pages", payload, ct);
         await EnsureCurrentSummonerAsync(summonerId, ct);
     }
-    private async Task<long> CurrentSummonerIdAsync(CancellationToken ct)
+    public async Task<long> CurrentSummonerIdAsync(CancellationToken ct = default)
     {
         var summoner = await SendAsync(HttpMethod.Get, "lol-summoner/v1/current-summoner", null, ct);
         if (!summoner.TryGetProperty("summonerId", out var value))
@@ -284,6 +289,10 @@ public sealed class LcuClient : IDisposable
     public async Task ImportItemsAsync(BuildProfile profile, Dataset dataset, CancellationToken ct = default, FinalLoadoutTarget? target = null, IReadOnlySet<Guid>? retainedProfileIds = null)
     {
         dataset.Validate(profile, requireRunes: false);
+        var importedBlocks = profile.Blocks.Where(block => block.Name is not
+            ("Núcleo · más popular" or "Núcleo · mejor winrate" or "Núcleo popular · sin datos para confianza")).ToArray();
+        if (importedBlocks.Length == 0)
+            throw new InvalidDataException("El perfil debe incluir al menos un bloque de objetos para enviarlo a League.");
         await EnsureProfileChampionAsync(profile, ct, target);
         var summonerId = await CurrentSummonerIdAsync(ct);
         var path = $"lol-item-sets/v1/item-sets/{summonerId}/sets";
@@ -308,14 +317,26 @@ public sealed class LcuClient : IDisposable
         {
             uid, title, type = "custom", map = "any", mode = "any", associatedMaps = profile.AssociatedMaps,
             associatedChampions = new[] { profile.ChampionId }, preferredItemSlots = Array.Empty<object>(), sortrank = 0,
-            blocks = profile.Blocks.Select(b => new { type = ItemBlockText.CleanTitle(b.Name), hideIfSummonerSpell = b.HideIfSummonerSpell, showIfSummonerSpell = b.ShowIfSummonerSpell, items = b.Items.GroupBy(i => i).Select(g => new { id = g.Key.ToString(), count = g.Count() + (g.Key == GuardianAngelItemId ? 1 : 0) }) })
+            blocks = importedBlocks.Select(b => new { type = ItemBlockText.CleanTitle(b.Name), hideIfSummonerSpell = b.HideIfSummonerSpell, showIfSummonerSpell = b.ShowIfSummonerSpell, items = b.Items.GroupBy(i => i).Select(g => new { id = g.Key.ToString(), count = g.Count() + (g.Key == GuardianAngelItemId ? 1 : 0) }) })
         };
-        var node = JsonSerializer.SerializeToNode(set, Json.Options);
+        var node = JsonSerializer.SerializeToNode(set, Json.Options)!.AsObject();
+        var blocks = node["blocks"]!.AsArray();
         var index = sets.Select((x, i) => (x, i)).Where(p => p.x?["uid"]?.GetValue<string>() == uid).Select(p => p.i).DefaultIfEmpty(-1).First();
         if (index >= 0) sets[index] = node; else sets.Add(node);
-        await EnsureProfileChampionAsync(profile, ct, target);
-        await EnsureCurrentSummonerAsync(summonerId, ct);
-        await SendAsync(HttpMethod.Put, path, document, ct);
+        while (true)
+        {
+            await EnsureProfileChampionAsync(profile, ct, target);
+            await EnsureCurrentSummonerAsync(summonerId, ct);
+            try
+            {
+                await SendAsync(HttpMethod.Put, path, document, ct);
+                break;
+            }
+            catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.RequestEntityTooLarge)
+            {
+                if (!RemoveLastImportedItem(blocks)) throw;
+            }
+        }
         await EnsureCurrentSummonerAsync(summonerId, ct);
         var savedDocument = JsonNode.Parse((await SendAsync(HttpMethod.Get, path, null, ct)).GetRawText())!.AsObject();
         var saved = savedDocument["itemSets"] is JsonArray savedSets && savedSets.Any(item =>
@@ -324,17 +345,70 @@ public sealed class LcuClient : IDisposable
         if (!saved) throw new IOException("League respondió al envío, pero la build no aparece en los conjuntos de la cuenta activa. Comprueba que sigues conectado a la cuenta correcta y vuelve a intentarlo.");
         await EnsureCurrentSummonerAsync(summonerId, ct);
     }
+    private static bool RemoveLastImportedItem(JsonArray blocks)
+    {
+        var lastBlock = blocks.LastOrDefault(block => block!["items"]!.AsArray().Count > 0);
+        if (lastBlock == null) return false;
+
+        var items = lastBlock["items"]!.AsArray();
+        // Keep at least one item so a successful retry still imports a usable set.
+        if (items.Count == 1 && !blocks.Any(block => block != lastBlock && block!["items"]!.AsArray().Count > 0))
+            return false;
+
+        items.RemoveAt(items.Count - 1);
+        if (items.Count == 0) blocks.Remove(lastBlock);
+        return true;
+    }
+
     private async Task<JsonElement> SendAsync(HttpMethod method, string path, object? body, CancellationToken ct)
     {
         var client = _client ?? throw new InvalidOperationException("Conecta primero con League.");
         if (path.StartsWith('/') || path.Contains(":") || path.Contains("..")) throw new ArgumentException("Ruta LCU inválida.");
         using var request = new HttpRequestMessage(method, path);
-        if (body != null) request.Content = JsonContent.Create(body, options: Json.Options);
+        var isItemSetUpdate = method == HttpMethod.Put &&
+            path.StartsWith("lol-item-sets/v1/item-sets/", StringComparison.Ordinal);
+        if (body != null)
+        {
+            // League can reject chunked item-set updates. Send the JSON with a known length.
+            request.Content = isItemSetUpdate
+                ? new StringContent(JsonSerializer.Serialize(body, Json.Options), System.Text.Encoding.UTF8, "application/json")
+                : JsonContent.Create(body, options: Json.Options);
+        }
         using var response = await client.SendAsync(request, ct);
         if (!response.IsSuccessStatusCode)
         {
             if (response.StatusCode == HttpStatusCode.Unauthorized) Disconnect();
-            throw new HttpRequestException($"League rechazó {method} {path}: HTTP {(int)response.StatusCode}.", null, response.StatusCode);
+            if (path == "lol-perks/v1/pages" && method == HttpMethod.Post && response.StatusCode == HttpStatusCode.BadRequest)
+            {
+                var detail = await response.Content.ReadAsStringAsync(ct);
+                ErrorLog.Write("League rechazó crear página de runas", new InvalidDataException(detail.Length > 1000 ? detail[..1000] : detail));
+                throw new HttpRequestException("League rechazó crear la página de runas (HTTP 400). Comprueba que esta cuenta tenga un espacio libre para una página editable y que las runas estén disponibles. Si están ocupadas, libera un espacio en League y pulsa Reintentar. No se reemplazaron páginas personales.", null, response.StatusCode);
+            }
+            var message = $"League rechazó {method} {path}: HTTP {(int)response.StatusCode}.";
+            Exception? diagnostic = null;
+            if (isItemSetUpdate)
+            {
+                try
+                {
+                    var detail = await response.Content.ReadAsStringAsync(ct);
+                    const int maxDetailLength = 2000;
+                    var excerpt = detail.Length > maxDetailLength ? detail[..maxDetailLength] + "…" : detail;
+                    var responseDetail = string.IsNullOrWhiteSpace(excerpt)
+                        ? "League no incluyó detalles en la respuesta."
+                        : $"Respuesta de League: {excerpt}";
+                    var setCount = body is JsonObject itemSetDocument && itemSetDocument["itemSets"] is JsonArray itemSets
+                        ? itemSets.Count : 0;
+                    diagnostic = new InvalidDataException(
+                        $"Solicitud de conjuntos: {request.Content?.Headers.ContentLength} bytes, {setCount} conjuntos. {responseDetail}");
+                    if (response.StatusCode == HttpStatusCode.RequestEntityTooLarge)
+                        message = "League rechazó el envío porque el conjunto de datos de objetos supera el tamaño permitido (HTTP 413).";
+                }
+                catch (Exception ex) when (ex is IOException or HttpRequestException)
+                {
+                    diagnostic = new IOException("No se pudo leer el detalle de la respuesta de League.", ex);
+                }
+            }
+            throw new HttpRequestException(message, diagnostic, response.StatusCode);
         }
         var text = await response.Content.ReadAsStringAsync(ct);
         if (string.IsNullOrWhiteSpace(text)) return JsonSerializer.SerializeToElement(new { });

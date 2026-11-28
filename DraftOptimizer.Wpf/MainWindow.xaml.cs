@@ -21,6 +21,7 @@ namespace DraftOptimizer;
 
 public sealed partial class MainWindow : Window
 {
+    private long? _leagueSummonerId;
     private readonly string _directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DraftOptimizer");
     private string _profileDirectory;
     private readonly FirebaseCloudSync _firebase = new();
@@ -550,6 +551,21 @@ public sealed partial class MainWindow : Window
                 await _lcu.ConnectAsync(_closed.Token);
             }
             var state = await _lcu.StateAsync(_closed.Token);
+            if (state.Draft != null)
+            {
+                var summonerId = await _lcu.CurrentSummonerIdAsync(_closed.Token);
+                if (_leagueSummonerId != summonerId)
+                {
+                    _loadout.Reset();
+                    _autoDraft.PauseCurrentTurn();
+                    _autoBanAttempted = null;
+                    _followedChampion = 0;
+                    _pickable = null;
+                    _previewKey = null;
+                    _draftBuildOptionsKey = null;
+                    _leagueSummonerId = summonerId;
+                }
+            }
             _draft = state.Draft;
             SetAramRoleMode(_draft?.IsAram == true);
             AdvanceLoadout(state);
@@ -570,6 +586,7 @@ public sealed partial class MainWindow : Window
                     ChampionBox.SelectedItem = _data?.Champions.FirstOrDefault(c => c.Id == mine.VisibleChampion);
                 }
             }
+            UpdateSimulationFromClient();
             RefreshSuggestions(); UpdatePickButtons();
             if (_draft?.IsAram == true)
             {
@@ -581,13 +598,14 @@ public sealed partial class MainWindow : Window
         catch (Exception ex) when (!_closed.IsCancellationRequested)
         {
             ErrorLog.Write("Sondeo del cliente de League", ex);
-            _lcu.Disconnect(); _draft = null; _pickable = null; _followedChampion = 0;
+            _lcu.Disconnect(); _draft = null; _pickable = null; _followedChampion = 0; _leagueSummonerId = null;
             _timer.Interval = TimeSpan.FromSeconds(2);
             _autoDraft.PauseCurrentTurn();
             _loadout.Reset(); SetLoadoutStatus("Runas y objetos: cliente desconectado.");
             AutomationText.Text = "League desconectado; no se enviarán selecciones automáticas.";
             AutomationSummary.Text = "Auto detenido: League desconectado.";
             ConnectionText.Text = "○ League desconectado"; DraftText.Text = "Abre League para conectar. Reintento automático cada 6 s."; TeamsText.Text = "";
+            UpdateSimulationFromClient();
             UpdatePickButtons(); RefreshSuggestions();
         }
         catch (OperationCanceledException) { }
@@ -639,7 +657,7 @@ public sealed partial class MainWindow : Window
                 }
                 if (version != _suggestionsVersion || cancellation.IsCancellationRequested || !ReferenceEquals(data, _data)) return;
                 TeamsText.Text = "ARAM · estadísticas globales de ARAM; el puntaje usa WR y partidas de ARAM. No se aplican cruces de líneas.";
-                SetDraftSummary($"Las recomendaciones se ordenan con datos de ARAM de Lolalytics (Emerald+), usando confianza Wilson al {WinrateConfidence.LevelLabel}.");
+                SetDraftSummary("Las recomendaciones se ordenan con datos de ARAM de Lolalytics (Emerald+).");
                 if (!statErrors.IsEmpty && candidates.All(c => !_aramStats.ContainsKey((data.Patch, c.Id))))
                     Show("Estadísticas ARAM no disponibles", statErrors.TryPeek(out var message) ? message : "No se recibieron datos de winrate.", InfoBarSeverity.Warning);
                 var aramConfidence = ConfidencePlacement.RankSuggestions(candidates
@@ -853,7 +871,7 @@ public sealed partial class MainWindow : Window
             _editing = p;
             LoadSpellChoices(p);
             ProfileChampionBox.SelectedItem = _data?.Champions.FirstOrDefault(c => c.Id == p.ChampionId); ProfileRoleBox.SelectedItem = p.Role;
-            ProfileName.Text = p.Name; SourceText.Text = p.Source + " · " + p.Patch + " · " + p.UpdatedAt.ToLocalTime().ToString("g") + (p.Perks.Length == 0 ? " · Sin runas; puedes enviar los objetos directamente a League." : "");
+            ProfileName.Text = p.Name; SourceText.Text = StatisticsSourceLabel(p.Source) + " · " + p.Patch + " · " + p.UpdatedAt.ToLocalTime().ToString("g") + (p.Perks.Length == 0 ? " · Sin runas; puedes enviar los objetos directamente a League." : "");
             ChampionBox.SelectedItem = _data?.Champions.FirstOrDefault(c => c.Id == p.ChampionId); RoleBox.SelectedItem = p.Role;
             Select(PrimaryBox, p.PrimaryStyleId); Select(SecondaryBox, p.SubStyleId); PrimaryChanged(PrimaryBox, null!); SecondaryChanged(SecondaryBox, null!);
             var boxes = new[] { P0, P1, P2, P3, S0, S1, F0, F1, F2 };

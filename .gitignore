@@ -5,3 +5,4 @@
 *.cache
 AppPackages/
 work/
+/artifacts/

@@ -30,7 +30,7 @@ public sealed partial class MainWindow
         _previewKey = key; _previewProfile = profile;
         PreviewTitle.Text = champion.Name + " - " + role;
         PreviewState.Text = state;
-        PreviewSource.Text = profile == null ? "Diamante+ · región Global · posición seleccionada" : profile.Source.Replace(" · Wilson 95%", "") + " · " + profile.Patch + (recommendation == null ? "" : $" · Runas: {recommendation.RuneWinrate:P1} ({recommendation.RuneGames:N0} games) · Build: {recommendation.BuildWinrate:P1} ({recommendation.BuildGames:N0} games) · límite IC{WinrateConfidence.LevelLabel} ≥ {recommendation.ConfidenceScore:P1}");
+        PreviewSource.Text = profile == null ? "Diamante+ · región Global · posición seleccionada" : StatisticsSourceLabel(profile.Source) + " · " + profile.Patch + (recommendation == null ? "" : $" · Runas: {recommendation.RuneWinrate:P1} ({recommendation.RuneGames:N0} games) · Build: {recommendation.BuildWinrate:P1} ({recommendation.BuildGames:N0} games) · límite ≥ {recommendation.ConfidenceScore:P1}");
         PreviewSpells.Text = profile == null ? "Pendientes de carga" : profile.Spell1Id == 0 ? (profile.Perks.Length == 0 ? "Se buscarán con las runas en Lolalytics al confirmar" : "Se mantienen los hechizos del cliente") :
             $"D · {_data.SummonerSpellName(spells.D)}   F · {_data.SummonerSpellName(spells.F)}";
         if (profile == null) { PreviewRunes.Text = "Pendientes de carga"; PreviewItems.Text = "La configuración aparecerá aquí al estar preparada."; return; }
@@ -42,6 +42,8 @@ public sealed partial class MainWindow
         {
             items.AppendLine(ItemBlockText.CleanTitle(block.Name));
             var slot = block.Name.StartsWith("Objeto ") && block.Name.Length > 7 && char.IsDigit(block.Name[7]) ? "item" + block.Name[7]
+                : block.Name.StartsWith("Objetos tempranos") ? "early"
+                : block.Name.StartsWith("Objetos ganadores") ? "winning"
                 : block.Name.StartsWith("Botas") ? "boots"
                 : block.Name.StartsWith("Alternativas · item") ? block.Name["Alternativas · ".Length..] : "start";
             foreach (var group in block.Items.GroupBy(id => id))
@@ -52,7 +54,7 @@ public sealed partial class MainWindow
                 if (evidence is { Games: > 0, Winrate: >= 0 and <= 1 })
                 {
                     var interval = WinrateConfidence.Wilson(evidence.Winrate * evidence.Games, evidence.Games);
-                    items.Append($" · confianza {WinrateConfidence.LevelLabel} {interval.Lower:P1} · {evidence.Games:N0} partidas");
+                    items.Append($" · {interval.Lower:P1}");
                 }
                 else if (slot != "start" && profile.Source.StartsWith("Lolalytics")) items.Append(" · muestra menor a 200 partidas");
                 items.AppendLine();
