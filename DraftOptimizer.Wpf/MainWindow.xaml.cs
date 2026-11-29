@@ -52,6 +52,7 @@ public sealed partial class MainWindow : Window
     private DateTime _lastConnect;
     private Choice? _item;
     private string? _lastSuggestions;
+    private bool _selectFirstSuggestion, _applyingRankedSelection, _followingClientRole;
     private FavoriteSettings _favorites = new();
     private readonly AutoDraftController _autoDraft = new();
     private readonly SemaphoreSlim _favoritesSave = new(1, 1);
@@ -72,6 +73,8 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        ItemBlocksEditor.ItemsSource = ItemBlockTarget.ItemsSource = _itemBlocks;
+        InitializeItemSearch();
         _profileDirectory = _directory;
         ProfilesBox.ItemsSource = _profiles;
         InitializeSimulation();
@@ -478,6 +481,9 @@ public sealed partial class MainWindow : Window
             BuildProfile? current = null;
             if (_data != null) { try { current = ReadProfile(); } catch { } }
             var old = _data; _data = data;
+            _item = null;
+            AddSearchedItem.IsEnabled = false;
+            RefreshItemMatches();
             _initializing = true;
             ChampionBox.ItemsSource = data.Champions; ProfileChampionBox.ItemsSource = data.Champions;
             BanChampionBox.ItemsSource = data.Champions; RefreshBanPriorities();
@@ -579,7 +585,12 @@ public sealed partial class MainWindow : Window
             if (FollowBox.IsChecked == true && !_busy && _draft != null)
             {
                 var mine = _draft.MyTeam.FirstOrDefault(p => p.CellId == _draft.LocalPlayerCellId);
-                if (mine != null && Roles.TryParse(mine.AssignedPosition, out var role)) RoleBox.SelectedItem = role;
+                if (mine != null && Roles.TryParse(mine.AssignedPosition, out var role))
+                {
+                    _followingClientRole = mine.VisibleChampion > 0;
+                    try { RoleBox.SelectedItem = role; }
+                    finally { _followingClientRole = false; }
+                }
                 if (mine?.VisibleChampion > 0 && mine.VisibleChampion != _followedChampion)
                 {
                     _followedChampion = mine.VisibleChampion;
@@ -620,9 +631,10 @@ public sealed partial class MainWindow : Window
         var snapshot = CaptureDraftSnapshot(out var draftKey);
         var pickable = _pickable?.ToHashSet();
         var search = SearchBox.Text?.Trim() ?? "";
+        var directMatchup = DirectMatchupCheck.IsChecked == true && !_aramRoleMode;
         var favorites = _favorites.ForRole(role).ToHashSet();
         bool favoritesValid = _favoritesValid;
-        var key = $"{SelectedRole}|{search}|{_data.Date}|{_context?.Date}|{draftKey}|{string.Join(",", _pickable?.OrderBy(x => x) ?? Enumerable.Empty<int>())}|{string.Join(",", favorites.OrderBy(x => x))}|{_favoritesValid}";
+        var key = $"{role}|{directMatchup}|{search}|{_data.Date}|{_context?.Date}|{draftKey}|{string.Join(",", _pickable?.OrderBy(x => x) ?? Enumerable.Empty<int>())}|{string.Join(",", favorites.OrderBy(x => x))}|{_favoritesValid}";
         if (key == _lastSuggestions && ReferenceEquals(data, _lastSuggestionsData) && ReferenceEquals(context, _lastSuggestionsContext)) return;
         _lastSuggestions = key; _lastSuggestionsData = data; _lastSuggestionsContext = context;
         _suggestionsCancellation?.Cancel();
@@ -677,7 +689,7 @@ public sealed partial class MainWindow : Window
                 return;
             }
             bool includeLocal = snapshot?.CurrentPick == null;
-            var work = await DraftComputation.CalculateAsync(data, context, role, snapshot, pickable, includeLocal, true, cancellation.Token);
+            var work = await DraftComputation.CalculateAsync(data, context, role, snapshot, pickable, includeLocal, true, cancellation.Token, directMatchup: directMatchup);
             if (version != _suggestionsVersion || cancellation.IsCancellationRequested || !ReferenceEquals(data, _data) || !ReferenceEquals(context, _context)) return;
             UpdateDraftWinrate(snapshot, work);
             var recommendations = work.Suggestions.ToDictionary(s => s.Champion.Id);
@@ -693,6 +705,19 @@ public sealed partial class MainWindow : Window
                 })
                 .OrderByDescending(c => c.IsFavorite).ThenByDescending(c => c.Recommendation?.Score ?? double.MinValue).ThenByDescending(c => c.Recommendation?.Games ?? 0).ThenBy(c => c.Champion.Name).ToList();
             IncrementalCollection.Synchronize(_championRows, rows);
+            if (_selectFirstSuggestion)
+            {
+                _selectFirstSuggestion = false;
+                var first = rows.FirstOrDefault(row => row.Available);
+                _applyingRankedSelection = true;
+                try
+                {
+                    SuggestionsList.SelectedItem = first;
+                    ChampionBox.SelectedItem = first?.Champion;
+                    if (first != null) SuggestionsList.ScrollIntoView(first);
+                }
+                finally { _applyingRankedSelection = false; }
+            }
         }
         catch (OperationCanceledException) { }
         catch (Exception ex) { ErrorLog.Write("MainWindow.xaml", ex); if (version == _suggestionsVersion && !_closed.IsCancellationRequested) { _lastSuggestions = null; Show("No se pudo actualizar la lista", ex.Message, InfoBarSeverity.Warning); } }
@@ -736,6 +761,7 @@ public sealed partial class MainWindow : Window
         if (isAram && RoleBox.SelectedItem is Role currentRole) _roleBeforeAram = currentRole;
         _aramRoleMode = isAram;
         RoleBox.IsEnabled = !isAram;
+        DirectMatchupCheck.IsEnabled = !isAram;
         RoleBox.ToolTip = isAram ? "ARAM · selección de línea deshabilitada" : "Selecciona una línea";
         UpdateDraftBuildOptionsForSelection();
         UpdateLoadoutPreview();
@@ -743,7 +769,21 @@ public sealed partial class MainWindow : Window
         UpdateFavoritesText();
         RefreshSuggestions();
     }
-    private void FiltersChanged(object sender, SelectionChangedEventArgs e) { RefreshSuggestions(); UpdateFavoritesText(); UpdateDraftBuildOptionsForSelection(); UpdateLoadoutPreview(); }
+    private void RecommendationModeChanged(object sender, RoutedEventArgs e) => RefreshSuggestions();
+    private void FiltersChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_initializing && !_aramRoleMode && RoleBox.SelectedItem is Role)
+        {
+            _selectFirstSuggestion = !_loadingProfile && !_followingClientRole;
+            if (_selectFirstSuggestion)
+            {
+                _lastSuggestions = null;
+                SuggestionsList.SelectedItem = null;
+                ChampionBox.SelectedItem = null;
+            }
+        }
+        RefreshSuggestions(); UpdateFavoritesText(); UpdateDraftBuildOptionsForSelection(); UpdateLoadoutPreview();
+    }
     private void SearchChanged(object sender, TextChangedEventArgs e)
     {
         _suggestionsCancellation?.Cancel(); ++_suggestionsVersion; _lastSuggestions = null;
@@ -751,7 +791,8 @@ public sealed partial class MainWindow : Window
     }
     private async void SuggestionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (SuggestionsList.SelectedItem is not ChampionListItem suggestion || !suggestion.Available) return;
+        if (_applyingRankedSelection || _selectFirstSuggestion ||
+            SuggestionsList.SelectedItem is not ChampionListItem suggestion || !suggestion.Available) return;
         ChampionBox.SelectedItem = suggestion.Champion;
         var draft = _draft;
         var action = draft?.CurrentPick;
@@ -857,7 +898,10 @@ public sealed partial class MainWindow : Window
             PrimaryChanged(PrimaryBox, null!); SecondaryChanged(SecondaryBox, null!);
             Select(S0, 8226); Select(S1, 8210); Select(F0, 5008); Select(F1, 5008); Select(F2, 5001);
             RenderPrimaryRuneGrid(); RenderSecondaryRuneGrid();
-            ItemsText.Text = "Inicio: 1056, 2003, 2003\nNúcleo: 6655, 3020, 3089";
+            SetItemBlocks([
+                new() { Name = "Inicio", Items = [1056, 2003, 2003] },
+                new() { Name = "Núcleo", Items = [6655, 3020, 3089] }
+            ]);
             if (SelectedChampion == null) ChampionBox.SelectedItem = _data.Champions.FirstOrDefault(c => c.Key == "Ahri") ?? _data.Champions[0];
             ProfileChampionBox.SelectedItem = SelectedChampion ?? _data.Champions.First(); ProfileRoleBox.SelectedItem = SelectedRole;
         }
@@ -877,7 +921,7 @@ public sealed partial class MainWindow : Window
             var boxes = new[] { P0, P1, P2, P3, S0, S1, F0, F1, F2 };
             for (int i = 0; i < boxes.Length; i++) { if (p.Perks.Length > i) Select(boxes[i], p.Perks[i]); else boxes[i].SelectedItem = null; }
             RenderPrimaryRuneGrid(); RenderSecondaryRuneGrid();
-            ItemsText.Text = ItemBlockText.Format(p.Blocks); UpdateLoadoutPreview();
+            SetItemBlocks(p.Blocks); UpdateLoadoutPreview();
         }
         finally { _loadingProfile = false; }
     }
@@ -885,21 +929,29 @@ public sealed partial class MainWindow : Window
     {
         try
         {
-            var names = await new SpanishNameCatalog(_http, Path.Combine(_directory, "cache")).LoadAsync(data.Patch, _closed.Token);
+            var catalog = await new SpanishNameCatalog(_http, Path.Combine(_directory, "cache")).LoadAsync(data.Patch, _closed.Token);
             if (_closed.IsCancellationRequested || !ReferenceEquals(_data, data)) return;
-            BuildProfile? current = null;
-            try { current = ReadProfile(); } catch { }
-            data.ApplyLocalizedNames(names);
+            var primaryId = (PrimaryBox.SelectedItem as Choice)?.Id ?? 0;
+            var secondaryId = (SecondaryBox.SelectedItem as Choice)?.Id ?? 0;
+            var boxes = new[] { P0, P1, P2, P3, S0, S1, F0, F1, F2 };
+            var selectedRunes = boxes.Select(box => (box.SelectedItem as Choice)?.Id ?? 0).ToArray();
+            data.ApplyLocalizedCatalog(catalog);
+            RefreshItemMatches();
+            RefreshBlockItemNames(data);
+            _loadingProfile = true;
             _initializing = true;
             PrimaryBox.ItemsSource = data.Choices("runePathData"); SecondaryBox.ItemsSource = data.Choices("runePathData");
             F0.ItemsSource = data.Shards(0); F1.ItemsSource = data.Shards(1); F2.ItemsSource = data.Shards(2);
             _initializing = false;
-            if (current != null) LoadProfile(current); else NewProfile();
+            Select(PrimaryBox, primaryId); Select(SecondaryBox, secondaryId);
+            for (var i = 0; i < boxes.Length; i++) Select(boxes[i], selectedRunes[i]);
+            RenderPrimaryRuneGrid(); RenderSecondaryRuneGrid();
+            _previewKey = null;
             UpdateLoadoutPreview();
         }
         catch (OperationCanceledException) when (_closed.IsCancellationRequested) { }
         catch (Exception) { /* If Spanish names are unavailable, keep the existing names. */ }
-        finally { _initializing = false; }
+        finally { _initializing = false; _loadingProfile = false; }
     }
     private BuildProfile ReadProfile()
     {
@@ -916,7 +968,7 @@ public sealed partial class MainWindow : Window
             ItemEvidence = _editing?.ChampionId == ((Champion)ProfileChampionBox.SelectedItem).Id && _editing.Role == (ProfileRoleBox.SelectedItem is Role evidenceRole ? evidenceRole : SelectedRole) ? _editing.ItemEvidence.ToList() : []
         };
         if (profile.Perks.All(id => id == 0)) profile.Perks = [];
-        profile.Blocks = ItemBlockText.Parse(ItemsText.Text, _editing?.Blocks);
+        profile.Blocks = _itemBlocks.Select(block => block.ToItemBlock()).ToList();
         _data.Validate(profile, requireRunes: false);
         if (_editing != null && profile.ChampionId == _editing.ChampionId && profile.Role == _editing.Role && profile.PrimaryStyleId == _editing.PrimaryStyleId && profile.SubStyleId == _editing.SubStyleId && profile.Spell1Id == _editing.Spell1Id && profile.Spell2Id == _editing.Spell2Id && profile.Perks.SequenceEqual(_editing.Perks) && Json.Write(profile.Blocks) == Json.Write(_editing.Blocks)) { profile.Source = _editing.Source; profile.Patch = _editing.Patch; }
         return profile;
@@ -942,7 +994,6 @@ public sealed partial class MainWindow : Window
     }
     private void ProfileEditorChanged(object sender, SelectionChangedEventArgs e) => ScheduleProfileAutosave();
     private void ProfileNameChanged(object sender, TextChangedEventArgs e) => ScheduleProfileAutosave();
-    private void ItemsTextChanged(object sender, TextChangedEventArgs e) => ScheduleProfileAutosave();
     private void ProfileRuneChanged(object sender, SelectionChangedEventArgs e)
     {
         if (ReferenceEquals(sender, S0) || ReferenceEquals(sender, S1)) RenderSecondaryRuneGrid();
@@ -1389,7 +1440,7 @@ public sealed partial class MainWindow : Window
                 async (champion, position, patch, isAram, ct) =>
                 {
                     var provider = new LolalyticsProvider(_http);
-                    if (!isAram) return (await provider.GetOptionsAsync(champion, position, patch, ct)).Recommended.Profile;
+                    if (!isAram) return (await provider.GetOptionsAsync(champion, position, patch, ct)).SelectRunes().Profile;
                     var aram = await provider.GetAramAsync(champion, patch, ct);
                     aram.Role = position;
                     return aram;

@@ -14,7 +14,8 @@ namespace DraftOptimizer;
 // Cache access stays on the WPF dispatcher. Finished bitmaps are frozen before publication.
 internal sealed class PortraitImageLoader : IDisposable
 {
-    private readonly Dictionary<string, Task<BitmapImage>> _images = new(StringComparer.Ordinal);
+    private const int DownloadConcurrency = 4;
+    private readonly Dictionary<string, Task<(BitmapImage Bitmap, DateTime ExpiresAt)>> _images = new(StringComparer.Ordinal);
     private readonly HttpClient _http;
     private readonly CancellationTokenSource _closed = new();
     private readonly PortraitCache _files;
@@ -22,22 +23,27 @@ internal sealed class PortraitImageLoader : IDisposable
     public PortraitImageLoader(HttpClient http, string directory)
     {
         _http = http;
-        _files = new(http, directory);
+        _files = new(http, directory, DownloadConcurrency);
     }
 
     public async Task<BitmapImage?> GetAsync(string url)
     {
         if (_closed.IsCancellationRequested) return null;
-        if (!_images.TryGetValue(url, out var pending))
+        if (!_images.TryGetValue(url, out var pending) ||
+            (pending.IsCompletedSuccessfully && pending.Result.ExpiresAt <= DateTime.UtcNow))
         {
             if (_images.Count >= 256) _images.Remove(_images.Keys.First());
-            _images.Add(url, pending = LoadAsync(url, _closed.Token));
+            _images[url] = pending = LoadAsync(url, _closed.Token);
+        }
+        else
+        {
+            _files.RecordReuse(url, pending.IsCompletedSuccessfully ? pending.Result.ExpiresAt - PortraitCache.MaxAge : null);
         }
         try
         {
-            return await pending;
+            return (await pending).Bitmap;
         }
-        catch (Exception ex) when (ex is OperationCanceledException or HttpRequestException or IOException or UnauthorizedAccessException or ArgumentException or FormatException or NotSupportedException)
+        catch (Exception ex) when (ImageUnavailable(ex))
         {
             if (_images.TryGetValue(url, out var current) && ReferenceEquals(current, pending))
                 _images.Remove(url);
@@ -45,7 +51,7 @@ internal sealed class PortraitImageLoader : IDisposable
         }
     }
 
-    private async Task<BitmapImage> LoadAsync(string url, CancellationToken ct)
+    private async Task<(BitmapImage Bitmap, DateTime ExpiresAt)> LoadAsync(string url, CancellationToken ct)
     {
         string path;
         try
@@ -58,7 +64,8 @@ internal sealed class PortraitImageLoader : IDisposable
             path = await _files.GetAsync(url, ct).ConfigureAwait(false);
         }
 
-        using var file = File.OpenRead(path);
+        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        var expiresAt = File.GetLastWriteTimeUtc(file.SafeFileHandle) + PortraitCache.MaxAge;
         var bitmap = new BitmapImage();
         bitmap.BeginInit();
         bitmap.CacheOption = BitmapCacheOption.OnLoad;
@@ -66,12 +73,16 @@ internal sealed class PortraitImageLoader : IDisposable
         bitmap.DecodePixelWidth = 72;
         bitmap.EndInit();
         bitmap.Freeze();
-        return bitmap;
+        return (bitmap, expiresAt);
     }
 
+    private static bool ImageUnavailable(Exception ex) =>
+        ex is OperationCanceledException or HttpRequestException or IOException or InvalidDataException or UnauthorizedAccessException
+            or ArgumentException or FormatException or NotSupportedException;
+
     private static bool IsTransient(Exception ex) =>
-        ex is OperationCanceledException ||
-        ex is HttpRequestException error && (error.StatusCode is null or HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests || (int)error.StatusCode >= 500);
+        ex is HttpRequestException error &&
+        (error.StatusCode is HttpStatusCode.BadGateway or HttpStatusCode.GatewayTimeout);
 
     public void Dispose()
     {

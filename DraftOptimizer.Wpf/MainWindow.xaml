@@ -7,10 +7,16 @@
           <ResourceDictionary Source="Interface.xaml" />
         </ResourceDictionary.MergedDictionaries>
         <DataTemplate x:Key="RuneChoiceTemplate">
-          <StackPanel Orientation="Horizontal">
-            <local:PortraitImage Width="28" Height="28" Url="{Binding IconUrl}" />
-            <TextBlock Text="{Binding Name}" VerticalAlignment="Center" />
-          </StackPanel>
+          <Grid Width="28" Height="28" Background="Transparent" ToolTip="{Binding Name}" AutomationProperties.Name="{Binding Name}">
+            <local:PortraitImage x:Name="ChoiceImage" Url="{Binding IconUrl}" />
+            <TextBlock x:Name="EmptyChoiceIcon" Text="∅" Visibility="Collapsed" FontSize="19" HorizontalAlignment="Center" VerticalAlignment="Center" />
+          </Grid>
+          <DataTemplate.Triggers>
+            <DataTrigger Binding="{Binding IconUrl}" Value="{x:Null}">
+              <Setter TargetName="ChoiceImage" Property="Visibility" Value="Collapsed" />
+              <Setter TargetName="EmptyChoiceIcon" Property="Visibility" Value="Visible" />
+            </DataTrigger>
+          </DataTemplate.Triggers>
         </DataTemplate>
         <ItemsPanelTemplate x:Key="ChampionRowsPanel">
           <VirtualizingStackPanel />
@@ -65,6 +71,11 @@
         <Style TargetType="ComboBox" BasedOn="{StaticResource {x:Type ComboBox}}">
           <Setter Property="MinHeight" Value="28" />
           <Setter Property="HorizontalAlignment" Value="Stretch" />
+        </Style>
+        <Style x:Key="IconChoiceCombo" TargetType="ComboBox" BasedOn="{StaticResource {x:Type ComboBox}}">
+          <Setter Property="ItemTemplate" Value="{StaticResource RuneChoiceTemplate}" />
+          <Setter Property="Width" Value="64" />
+          <Setter Property="HorizontalAlignment" Value="Left" />
         </Style>
       </ResourceDictionary>
     </Grid.Resources>
@@ -222,10 +233,14 @@
               <Grid>
                 <Grid.ColumnDefinitions>
                   <ColumnDefinition Width="Auto" />
+                  <ColumnDefinition Width="Auto" />
                   <ColumnDefinition />
                 </Grid.ColumnDefinitions>
                 <ToggleButton x:Name="PortraitToggle" Style="{StaticResource PortraitSwitch}" Content="Retratos" IsChecked="True" Checked="PortraitToggled" Unchecked="PortraitToggled" VerticalAlignment="Center" />
-                <TextBlock Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Center" Text="★ Favoritos primero · confianza estadística" ToolTipService.ToolTip="Sin picks: WR y partidas de la línea. Con picks: límite conservador del draft." Foreground="#A6B5C9" FontSize="12" TextWrapping="Wrap" />
+                <CheckBox x:Name="DirectMatchupCheck" Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Center"
+                          Content="Match directo" Checked="RecommendationModeChanged" Unchecked="RecommendationModeChanged"
+                          ToolTip="Marcado: cruces y sinergias de tu línea. Desmarcado: composición global." />
+                <TextBlock Grid.Column="2" Margin="10,0,0,0" VerticalAlignment="Center" Text="★ Favoritos primero · confianza estadística" Foreground="#A6B5C9" FontSize="12" TextWrapping="Wrap" />
               </Grid>
               <ListBox x:Name="SuggestionsList" Background="#0D1520" ScrollViewer.HorizontalScrollBarVisibility="Disabled" VirtualizingPanel.VirtualizationMode="Recycling" Grid.Row="1" SelectionChanged="SuggestionChanged" SelectionMode="Single" ItemTemplate="{StaticResource ChampionRowTemplate}" ItemsPanel="{StaticResource ChampionRowsPanel}" ItemContainerStyle="{StaticResource ChampionContainerStyle}" />
             </Grid>
@@ -258,18 +273,20 @@
                 <TextBlock x:Name="BuildOptionsStatus" Text="Selecciona un campeón para comparar opciones." FontSize="12" Foreground="#A6B5C9" TextWrapping="Wrap" Margin="0,5,0,0" />
                 <RadioButton x:Name="PopularBuildOption" GroupName="DraftBuildOption" Visibility="Collapsed" Checked="BuildOptionChanged" Margin="0,5,0,0" />
                 <RadioButton x:Name="HighWinrateBuildOption" GroupName="DraftBuildOption" Visibility="Collapsed" Checked="BuildOptionChanged" Margin="0,5,0,0" />
-                <Button x:Name="ExperimentalRuneButton" Content="Generar runas por confianza" Visibility="Collapsed" Click="GenerateExperimentalRunes" HorizontalAlignment="Left" Margin="0,5,0,0" />
                 <RadioButton x:Name="ExperimentalRuneOption" GroupName="DraftBuildOption" Visibility="Collapsed" Checked="BuildOptionChanged" Margin="0,5,0,0" />
                 <TextBlock x:Name="ExperimentalRuneStatus" Visibility="Collapsed" TextWrapping="Wrap" FontSize="12" Margin="0,4,0,0" />
                 <TextBlock x:Name="PersonalBuildOptionsTitle" Text="Mis perfiles" FontSize="14" FontWeight="SemiBold" Visibility="Collapsed" Margin="0,5,0,0" />
                 <StackPanel x:Name="PersonalBuildOptions" Margin="0,5,0,0" />
                 <Border Height="1" Background="#29384B" Margin="0,5,0,0" />
                 <TextBlock Text="Runas seleccionadas" FontSize="14" FontWeight="SemiBold" Margin="0,5,0,0" />
-                <TextBlock x:Name="PreviewRunes" Text="Sin configuración cargada" FontSize="12" TextWrapping="Wrap" Margin="0,5,0,0" />
+                <WrapPanel x:Name="PreviewRunes" Margin="0,5,0,0" />
+                <TextBlock Text="Fragmentos" FontSize="14" FontWeight="SemiBold" Margin="0,5,0,0" />
+                <WrapPanel x:Name="PreviewShards" Margin="0,5,0,0" />
                 <TextBlock Text="Hechizos de invocador" FontSize="14" FontWeight="SemiBold" Margin="0,5,0,0" />
-                <TextBlock x:Name="PreviewSpells" TextWrapping="Wrap" FontSize="12" Margin="0,5,0,0" />
-                <TextBlock Text="Habilidades y objetos" FontSize="14" FontWeight="SemiBold" Margin="0,5,0,0" />
-                <TextBlock x:Name="PreviewItems" FontSize="12" TextWrapping="Wrap" Margin="0,5,0,0" />
+                <WrapPanel x:Name="PreviewSpells" Margin="0,5,0,0" />
+                <TextBlock x:Name="PreviewSkills" Text="Prioridad de habilidades" Visibility="Collapsed" FontSize="14" FontWeight="SemiBold" Margin="0,5,0,0" />
+                <TextBlock x:Name="PreviewItemSetTitle" Text="Conjunto de objetos" FontSize="14" FontWeight="SemiBold" Margin="0,5,0,0" />
+                <StackPanel x:Name="PreviewItems" Margin="0,5,0,0" />
                 <Button Content="Abrir en el editor" Click="PreviewEditClick" HorizontalAlignment="Left" Margin="0,5,0,0" />
               </StackPanel>
             </ScrollViewer>
@@ -407,18 +424,14 @@
                   <TextBlock Text="Nombre del perfil" Margin="0,0,0,3" />
                   <TextBox x:Name="ProfileName" Text="Mi configuración" TextChanged="ProfileNameChanged" AutomationProperties.Name="Nombre del perfil" Margin="0,5,0,0" />
                 </StackPanel>
-                <Grid Margin="0,5,0,0">
-                  <Grid.ColumnDefinitions>
-                    <ColumnDefinition />
-                    <ColumnDefinition />
-                  </Grid.ColumnDefinitions>
-                  <Border Background="#101A27" CornerRadius="10" Padding="12">
+                <WrapPanel Margin="0,5,0,0">
+                  <Border Background="#101A27" CornerRadius="10" Padding="12" Margin="0,0,8,6" VerticalAlignment="Top">
                     <StackPanel>
                       <StackPanel Margin="0,3,8,3">
                         <TextBlock Text="Rama primaria" Margin="0,0,0,3" />
-                        <ComboBox x:Name="PrimaryBox" ItemTemplate="{StaticResource RuneChoiceTemplate}" SelectionChanged="PrimaryChanged" AutomationProperties.Name="Rama primaria" Margin="0,5,0,0" />
+                        <ComboBox x:Name="PrimaryBox" Style="{StaticResource IconChoiceCombo}" SelectionChanged="PrimaryChanged" AutomationProperties.Name="Rama primaria" Margin="0,5,0,0" />
                       </StackPanel>
-                      <TextBlock Text="Runas principales · una por fila" Foreground="#A6B5C9" TextWrapping="Wrap" Margin="0,5,0,0" />
+                      <TextBlock Text="Runas principales" Foreground="#A6B5C9" TextWrapping="Wrap" Margin="0,5,0,0" />
                       <StackPanel x:Name="PrimaryRuneGrid" Margin="0,5,0,0" />
                       <StackPanel Visibility="Collapsed" Margin="0,5,0,0">
                         <ComboBox x:Name="P0" SelectionChanged="ProfileRuneChanged" />
@@ -428,62 +441,125 @@
                       </StackPanel>
                     </StackPanel>
                   </Border>
-                  <Border Grid.Column="1" Background="#101A27" CornerRadius="10" Padding="12">
+                  <Border Background="#101A27" CornerRadius="10" Padding="12" Margin="0,0,8,6" VerticalAlignment="Top">
                     <StackPanel>
                       <StackPanel Margin="0,3,8,3">
                         <TextBlock Text="Rama secundaria" Margin="0,0,0,3" />
-                        <ComboBox x:Name="SecondaryBox" ItemTemplate="{StaticResource RuneChoiceTemplate}" SelectionChanged="SecondaryChanged" AutomationProperties.Name="Rama secundaria" Margin="0,5,0,0" />
+                        <ComboBox x:Name="SecondaryBox" Style="{StaticResource IconChoiceCombo}" SelectionChanged="SecondaryChanged" AutomationProperties.Name="Rama secundaria" Margin="0,5,0,0" />
                       </StackPanel>
-                      <TextBlock Text="Runas secundarias · elige dos filas" Foreground="#A6B5C9" TextWrapping="Wrap" Margin="0,5,0,0" />
+                      <TextBlock Text="Runas secundarias" Foreground="#A6B5C9" TextWrapping="Wrap" Margin="0,5,0,0" />
                       <StackPanel x:Name="SecondaryRuneGrid" Margin="0,5,0,0" />
                       <StackPanel Visibility="Collapsed" Margin="0,5,0,0">
                         <ComboBox x:Name="S0" SelectionChanged="ProfileRuneChanged" />
                         <ComboBox x:Name="S1" SelectionChanged="ProfileRuneChanged" />
                       </StackPanel>
                       <TextBlock Text="Fragmentos" Foreground="#A6B5C9" Margin="0,5,0,0" />
-                      <ComboBox x:Name="F0" SelectionChanged="ProfileRuneChanged" Margin="0,5,0,0" />
-                      <ComboBox x:Name="F1" SelectionChanged="ProfileRuneChanged" Margin="0,5,0,0" />
-                      <ComboBox x:Name="F2" SelectionChanged="ProfileRuneChanged" Margin="0,5,0,0" />
+                      <WrapPanel Margin="0,5,0,0">
+                        <ComboBox x:Name="F0" Style="{StaticResource IconChoiceCombo}" SelectionChanged="ProfileRuneChanged" AutomationProperties.Name="Primer fragmento" Margin="0,0,4,0" />
+                        <ComboBox x:Name="F1" Style="{StaticResource IconChoiceCombo}" SelectionChanged="ProfileRuneChanged" AutomationProperties.Name="Segundo fragmento" Margin="0,0,4,0" />
+                        <ComboBox x:Name="F2" Style="{StaticResource IconChoiceCombo}" SelectionChanged="ProfileRuneChanged" AutomationProperties.Name="Tercer fragmento" />
+                      </WrapPanel>
                     </StackPanel>
                   </Border>
-                </Grid>
-                <Grid Margin="0,8,0,0">
-                  <Grid.ColumnDefinitions>
-                    <ColumnDefinition />
-                    <ColumnDefinition />
-                  </Grid.ColumnDefinitions>
+                </WrapPanel>
+                <TextBlock Text="Hechizos de invocador" Margin="0,4,0,4" />
+                <WrapPanel>
                   <StackPanel Margin="0,0,8,0">
-                    <TextBlock Text="Hechizo de invocador · D" Margin="0,0,0,4" />
-                    <ComboBox x:Name="Spell1Box" DisplayMemberPath="Name" SelectionChanged="ProfileEditorChanged"
+                    <TextBlock Text="D" Margin="0,0,0,4" />
+                    <ComboBox x:Name="Spell1Box" Style="{StaticResource IconChoiceCombo}" SelectionChanged="ProfileEditorChanged"
                               AutomationProperties.Name="Hechizo de invocador D" />
                   </StackPanel>
-                  <StackPanel Grid.Column="1" Margin="0,0,8,0">
-                    <TextBlock Text="Hechizo de invocador · F" Margin="0,0,0,4" />
-                    <ComboBox x:Name="Spell2Box" DisplayMemberPath="Name" SelectionChanged="ProfileEditorChanged"
+                  <StackPanel>
+                    <TextBlock Text="F" Margin="0,0,0,4" />
+                    <ComboBox x:Name="Spell2Box" Style="{StaticResource IconChoiceCombo}" SelectionChanged="ProfileEditorChanged"
                               AutomationProperties.Name="Hechizo de invocador F" />
                   </StackPanel>
-                </Grid>
-                <StackPanel Margin="0,3,8,3">
-                  <TextBlock Text="Ruta de compra · bloques y objetos en varias líneas" Margin="0,0,0,3" />
-                  <TextBox x:Name="ItemsText" AcceptsReturn="True" MinHeight="130" TextWrapping="Wrap" TextChanged="ItemsTextChanged" AutomationProperties.Name="Ruta de compra · bloques y objetos en varias líneas" Margin="0,5,0,0" />
-                </StackPanel>
-                <TextBlock Text="Escribe el nombre de cada bloque y debajo sus IDs. Repite un ID para indicar cantidad." Foreground="#A6B5C9" FontSize="12" TextWrapping="Wrap" Margin="0,5,0,0" />
-                <Grid Margin="0,5,0,0">
-                  <Grid.ColumnDefinitions>
-                    <ColumnDefinition />
-                    <ColumnDefinition Width="Auto" />
-                  </Grid.ColumnDefinitions>
-                  <StackPanel>
-                    <StackPanel Margin="0,3,8,3">
-                      <TextBlock Text="Buscar objeto por nombre o ID" Margin="0,0,0,3" />
-                      <TextBox x:Name="ItemSearch" TextChanged="ItemSearchChanged" PreviewKeyDown="ItemSearchKeyDown" AutomationProperties.Name="Buscar objeto por nombre o ID" Margin="0,5,0,0" />
-                    </StackPanel>
-                    <Popup x:Name="ItemSuggestions" Placement="Bottom" PlacementTarget="{Binding ElementName=ItemSearch}" StaysOpen="False" AllowsTransparency="True" Width="{Binding ActualWidth, ElementName=ItemSearch}">
-                      <ListBox x:Name="ItemMatches" MaxHeight="220" MinWidth="220" Focusable="False" KeyboardNavigation.TabNavigation="None" PreviewMouseLeftButtonUp="ItemSuggestionClicked" AutomationProperties.Name="Objetos encontrados" />
-                    </Popup>
+                </WrapPanel>
+                <TextBlock Text="Ruta de compra" FontWeight="SemiBold" Margin="0,12,0,4" />
+                <Grid x:Name="ItemLookup" Margin="0,5,0,0" IsKeyboardFocusWithinChanged="ItemLookupFocusChanged">
+                  <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                  </Grid.RowDefinitions>
+                  <StackPanel Margin="0,3,8,3">
+                    <TextBlock Text="Disponible en todos los modos marcados" Foreground="#A6B5C9" FontSize="12" TextWrapping="Wrap" />
+                    <WrapPanel Margin="0,3,0,6">
+                      <CheckBox x:Name="RiftItemMode" Content="Grieta del Invocador" Checked="ItemModeFilterChanged" Unchecked="ItemModeFilterChanged" Margin="0,0,12,4" />
+                      <CheckBox x:Name="AramItemMode" Content="ARAM" Checked="ItemModeFilterChanged" Unchecked="ItemModeFilterChanged" Margin="0,0,12,4" />
+                      <CheckBox x:Name="ArenaItemMode" Content="Arena" Checked="ItemModeFilterChanged" Unchecked="ItemModeFilterChanged" Margin="0,0,12,4" />
+                      <CheckBox x:Name="OtherItemMode" Content="Otros modos" Checked="ItemModeFilterChanged" Unchecked="ItemModeFilterChanged" Margin="0,0,12,4" />
+                    </WrapPanel>
+                    <TextBlock Text="Buscar objeto por nombre o ID" Margin="0,0,0,3" />
+                    <TextBox x:Name="ItemSearch" TextChanged="ItemSearchChanged" PreviewKeyDown="ItemSearchKeyDown" AutomationProperties.Name="Buscar objeto por nombre o ID" Margin="0,5,0,0" />
                   </StackPanel>
-                  <Button Grid.Column="1" Content="Añadir" Click="AddItemClick" VerticalAlignment="Bottom" />
+                  <TextBlock x:Name="ItemLookupStatus" Grid.Row="1" Visibility="Collapsed"
+                             Foreground="#A6B5C9" FontSize="12" TextWrapping="Wrap" Margin="0,4,8,4" />
+                  <ListBox x:Name="ItemMatches" Grid.Row="1" MaxHeight="245" Margin="0,3,8,0" Visibility="Collapsed"
+                           Background="#0D1520" BorderBrush="#29384B" Foreground="#EDF2FA" Focusable="False"
+                           ScrollViewer.HorizontalScrollBarVisibility="Disabled" KeyboardNavigation.TabNavigation="None"
+                           PreviewMouseLeftButtonUp="ItemSuggestionClicked" AutomationProperties.Name="Objetos encontrados">
+                    <ListBox.ItemsPanel>
+                      <ItemsPanelTemplate>
+                        <WrapPanel ItemWidth="62" ItemHeight="58" />
+                      </ItemsPanelTemplate>
+                    </ListBox.ItemsPanel>
+                    <ListBox.ItemContainerStyle>
+                      <Style TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}">
+                        <Setter Property="Focusable" Value="False" />
+                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                        <Setter Property="Padding" Value="6,4" />
+                        <Setter Property="AutomationProperties.Name" Value="{Binding AccessibleName}" />
+                      </Style>
+                    </ListBox.ItemContainerStyle>
+                    <ListBox.ItemTemplate>
+                      <DataTemplate>
+                        <Border Background="Transparent" ToolTip="{Binding AccessibleName}">
+                          <local:PortraitImage Width="40" Height="40" Url="{Binding IconUrl}" />
+                        </Border>
+                      </DataTemplate>
+                    </ListBox.ItemTemplate>
+                  </ListBox>
                 </Grid>
+                <DockPanel Margin="0,5,8,7" LastChildFill="True">
+                  <Button x:Name="AddSearchedItem" DockPanel.Dock="Right" Content="Añadir objeto" IsEnabled="False" Click="AddItemClick" Margin="6,0,0,0" />
+                  <TextBlock DockPanel.Dock="Left" Text="Añadir a" VerticalAlignment="Center" Margin="0,0,8,0" />
+                  <ComboBox x:Name="ItemBlockTarget" DisplayMemberPath="Name" AutomationProperties.Name="Bloque de destino" />
+                </DockPanel>
+                <ItemsControl x:Name="ItemBlocksEditor">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                      <Border Background="#101A27" BorderBrush="#29384B" BorderThickness="1" CornerRadius="8" Padding="8" Margin="0,0,8,6">
+                        <StackPanel>
+                          <DockPanel LastChildFill="True">
+                            <Button DockPanel.Dock="Right" Content="Quitar bloque" Click="RemoveItemBlockClick" Margin="6,0,0,0" />
+                            <TextBox Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Título del bloque en League" />
+                          </DockPanel>
+                          <ItemsControl ItemsSource="{Binding Items}" Margin="0,5,0,0">
+                            <ItemsControl.ItemsPanel>
+                              <ItemsPanelTemplate>
+                                <WrapPanel />
+                              </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                              <DataTemplate>
+                                <Border Background="#172435" CornerRadius="5" Width="66" Margin="0,0,5,5" Padding="4" ToolTip="{Binding}">
+                                  <DockPanel>
+                                    <Button DockPanel.Dock="Right" Content="×" MinHeight="20" Width="19" Padding="0" Margin="2,0,0,0"
+                                            VerticalAlignment="Top" Click="RemoveBlockItemClick"
+                                            Tag="{Binding DataContext, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                            AutomationProperties.Name="{Binding Name, StringFormat=Quitar {0}}" />
+                                    <local:PortraitImage Width="34" Height="34" Url="{Binding IconUrl}" />
+                                  </DockPanel>
+                                </Border>
+                              </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                          </ItemsControl>
+                        </StackPanel>
+                      </Border>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <Button Content="Añadir bloque" HorizontalAlignment="Left" Click="AddItemBlockClick" />
                 <WrapPanel Margin="0,5,0,0">
                   <Button Content="Guardar ahora" Click="SaveClick" />
                   <Button Content="Importar / exportar JSON" Click="JsonClick" />
@@ -556,7 +632,7 @@
             <DataTemplate x:Key="SimulationTeamPick">
               <StackPanel Margin="0,0,0,6" HorizontalAlignment="Center" AutomationProperties.Name="{Binding Name}">
                 <Border Width="96" Height="96" Background="#0D1520">
-                  <Image Source="{Binding Portrait}" Stretch="Uniform" />
+                  <local:PortraitImage Url="{Binding Portrait}" Stretch="Uniform" />
                 </Border>
                 <TextBlock Text="{Binding Position}" TextAlignment="Center" FontSize="11" Foreground="#CED9E8" Margin="0,3,0,0" />
               </StackPanel>

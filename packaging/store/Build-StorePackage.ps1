@@ -32,7 +32,7 @@ foreach ($file in @('DraftOptimizer.exe','DraftOptimizer.dll','DraftOptimizer.Co
     if (!(Test-Path -LiteralPath (Join-Path $stage $file))) { throw "Missing file: $file" }
 }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Assets') -Destination $stage -Recurse
-[xml]$manifest = Get-Content (Join-Path $PSScriptRoot 'AppxManifest.xml') -Raw
+[xml]$manifest = Get-Content (Join-Path $PSScriptRoot 'Package.appxmanifest') -Raw
 $manifest.Package.Identity.SetAttribute('Name', $IdentityName)
 $manifest.Package.Identity.SetAttribute('Publisher', $Publisher)
 $manifest.Package.Identity.SetAttribute('Version', $PackageVersion)

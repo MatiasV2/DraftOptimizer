@@ -6,31 +6,89 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Threading;
 
 namespace DraftOptimizer;
 
 public sealed partial class MainWindow
 {
     private bool _applyingItemSuggestion;
+    private readonly DispatcherTimer _itemSearchDelay = new() { Interval = TimeSpan.FromMilliseconds(180) };
+
+    private void InitializeItemSearch()
+    {
+        _itemSearchDelay.Tick += (_, _) =>
+        {
+            _itemSearchDelay.Stop();
+            RefreshItemMatches();
+        };
+        Closed += (_, _) => _itemSearchDelay.Stop();
+    }
 
     private void ItemSearchChanged(object sender, TextChangedEventArgs e)
     {
         if (_data == null || ItemMatches == null || _applyingItemSuggestion) return;
         _item = null;
+        AddSearchedItem.IsEnabled = false;
+        ItemMatches.ItemsSource = null;
+        ItemMatches.Visibility = ItemLookupStatus.Visibility = Visibility.Collapsed;
+        _itemSearchDelay.Stop();
+        if (!string.IsNullOrWhiteSpace(ItemSearch.Text)) _itemSearchDelay.Start();
+    }
+
+    private void ItemModeFilterChanged(object sender, RoutedEventArgs e)
+    {
+        if (ItemMatches == null || _data == null) return;
+        _item = null;
+        AddSearchedItem.IsEnabled = false;
+        RefreshItemMatches();
+    }
+
+    private void RefreshItemMatches()
+    {
+        _itemSearchDelay.Stop();
+        if (_data == null || _item != null) return;
         var query = ItemSearch.Text.Trim();
+        var searchById = int.TryParse(query, NumberStyles.None, CultureInfo.InvariantCulture, out var itemId);
+        var requiredModes = ItemGameMode.None;
+        if (RiftItemMode.IsChecked == true) requiredModes |= ItemGameMode.SummonersRift;
+        if (AramItemMode.IsChecked == true) requiredModes |= ItemGameMode.Aram;
+        if (ArenaItemMode.IsChecked == true) requiredModes |= ItemGameMode.Arena;
+        if (OtherItemMode.IsChecked == true) requiredModes |= ItemGameMode.Other;
+
         ItemMatches.ItemsSource = query.Length == 0
             ? null
-            : _data.Choices("itemData")
-                .Where(item => item.ToString().Contains(query, StringComparison.OrdinalIgnoreCase))
+            : _data.ShopItems(requiredModes)
+                .Where(item => searchById ? item.Id == itemId : item.ToString().Contains(query, StringComparison.OrdinalIgnoreCase))
+                .OrderBy(item => item.Name)
                 .Take(15).ToList();
-        ItemSuggestions.IsOpen = ItemMatches.HasItems && ItemSearch.IsKeyboardFocusWithin;
+        ItemMatches.Visibility = ItemMatches.HasItems && ItemLookup.IsKeyboardFocusWithin
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        ItemLookupStatus.Visibility = query.Length > 0 && !ItemMatches.HasItems && ItemLookup.IsKeyboardFocusWithin
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        ItemLookupStatus.Text = _data.HasShopItemCatalog
+            ? "Sin objetos vigentes que coincidan con la búsqueda."
+            : "Catálogo de objetos vigentes del parche no disponible.";
+    }
+
+    private void ItemLookupFocusChanged(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        if (ItemMatches == null || ItemLookupStatus == null) return;
+        if (e.NewValue is false)
+        {
+            ItemMatches.Visibility = Visibility.Collapsed;
+            ItemLookupStatus.Visibility = Visibility.Collapsed;
+        }
+        else RefreshItemMatches();
     }
 
     private void ItemSearchKeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key is Key.Down or Key.Up && ItemMatches.HasItems)
         {
-            ItemSuggestions.IsOpen = true;
+            ItemMatches.Visibility = Visibility.Visible;
             int index = ItemMatches.SelectedIndex;
             if (e.Key == Key.Down)
                 index = Math.Min(ItemMatches.Items.Count - 1, index + 1);
@@ -40,7 +98,7 @@ public sealed partial class MainWindow
             ItemMatches.ScrollIntoView(ItemMatches.SelectedItem);
             e.Handled = true;
         }
-        else if (e.Key == Key.Enter && ItemSuggestions.IsOpen)
+        else if (e.Key == Key.Enter && ItemMatches.IsVisible)
         {
             if (ItemMatches.SelectedItem is Choice selected)
                 ChooseItem(selected);
@@ -48,9 +106,9 @@ public sealed partial class MainWindow
                 ChooseItem(onlyMatch);
             e.Handled = true;
         }
-        else if (e.Key is Key.Escape or Key.Tab && ItemSuggestions.IsOpen)
+        else if (e.Key is Key.Escape or Key.Tab && ItemMatches.IsVisible)
         {
-            ItemSuggestions.IsOpen = false;
+            ItemMatches.Visibility = Visibility.Collapsed;
             e.Handled = e.Key == Key.Escape;
         }
     }
@@ -68,7 +126,8 @@ public sealed partial class MainWindow
     private void ChooseItem(Choice item)
     {
         _item = item;
-        ItemSuggestions.IsOpen = false;
+        AddSearchedItem.IsEnabled = true;
+        ItemMatches.Visibility = Visibility.Collapsed;
         _applyingItemSuggestion = true;
         try
         {
@@ -80,8 +139,16 @@ public sealed partial class MainWindow
 
     private void AddItemClick(object sender, RoutedEventArgs e)
     {
-        if (_item != null)
-            ItemsText.Text = ItemBlockText.AppendItem(ItemsText.Text, _item.Id);
+        if (_item == null) return;
+        var block = ItemBlockTarget.SelectedItem as ItemBlockDraft;
+        if (block == null)
+        {
+            block = CreateItemBlockDraft(new());
+            _itemBlocks.Add(block);
+            ItemBlockTarget.SelectedItem = block;
+        }
+        block.Items.Add(_item with { });
+        ScheduleProfileAutosave();
     }
 
     private async void IncreaseSeconds(object sender, RoutedEventArgs e) => await CommitSecondsAsync(1);

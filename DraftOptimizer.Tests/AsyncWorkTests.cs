@@ -51,10 +51,41 @@ static class AsyncWorkTests
         }
         using(var second=new PortraitCache(http,portraits))
         {
-            await second.GetAsync("https://ddragon.leagueoflegends.com/cdn/test/img/champion/C0.png");
+            const string firstUrl = "https://ddragon.leagueoflegends.com/cdn/test/img/champion/C0.png";
+            var cachedPath = await second.GetAsync(firstUrl);
             check(handler.Calls==10,"Una segunda instancia reutiliza el PNG de disco sin descargarlo otra vez");
+            File.SetLastWriteTimeUtc(cachedPath, DateTime.UtcNow - TimeSpan.FromDays(8));
+            var before = await File.ReadAllBytesAsync(cachedPath);
+            var renewed = await second.GetAsync(firstUrl);
+            check(handler.Calls == 11 && handler.Conditional == 1 && before.SequenceEqual(await File.ReadAllBytesAsync(renewed)) &&
+                File.GetLastWriteTimeUtc(renewed) > DateTime.UtcNow - TimeSpan.FromMinutes(1),
+                "HTTP 304 conserva la imagen vencida y renueva su fecha de validación");
+            File.SetLastWriteTimeUtc(renewed, DateTime.UtcNow - TimeSpan.FromDays(8));
+            await second.GetAsync(firstUrl);
+            check(handler.Calls == 12 && handler.Conditional == 2 &&
+                (await File.ReadAllBytesAsync(renewed)).Length == before.Length + 1,
+                "HTTP 200 reemplaza una imagen vencida que cambió en el servidor");
+            var rejected = false;
+            try { await second.GetAsync("https://ddragon.leagueoflegends.com/cdn/test/img/champion/truncated.png"); }
+            catch (InvalidDataException) { rejected = true; }
+            check(rejected && Directory.GetFiles(portraits, "*.png").Length == 10 && Directory.GetFiles(portraits, "*.tmp").Length == 0,
+                "Una descarga incompleta no deja un PNG ni un archivo temporal en caché");
         }
+        var requestLog = File.ReadAllText(Directory.GetFiles(portraits, "requests-*.jsonl").First());
+        check(requestLog.Contains("cache_vigente") && requestLog.Contains("revalidada_sin_cambios") && requestLog.Contains("actualizada"),
+            "El registro de imágenes conserva las decisiones de caché y revalidación");
         foreach(var path in Directory.GetFiles(portraits)) File.Delete(path); Directory.Delete(portraits);
+        using (var catalogHttp = new HttpClient(new ItemCatalog()))
+        {
+            var catalog = await new SpanishNameCatalog(catalogHttp, directory).LoadAsync("test");
+            check(catalog.ShopItemMaps?.Keys.SequenceEqual([1]) == true &&
+                catalog.ShopItemMaps[1].SequenceEqual([11]) && catalog.Names[("itemData", 2)] == "Objeto 2",
+                "Data Dragon aporta únicamente objetos de tienda con compra y mapa habilitados, y conserva los nombres anteriores");
+            var cachedCatalog = await new SpanishNameCatalog(offline, directory).LoadAsync("test");
+            check(cachedCatalog.ShopItemMaps?[1].SequenceEqual([11]) == true,
+                "El catálogo de objetos vigentes se reutiliza sin conexión");
+        }
+        File.Delete(Path.Combine(directory, "catalog-es_MX-test.json"));
         File.Delete(file); Directory.Delete(directory);
     }
     private sealed class Offline:HttpMessageHandler
@@ -65,12 +96,47 @@ static class AsyncWorkTests
     private sealed class Images:HttpMessageHandler
     {
         private readonly object _gate=new(); private int _active;
-        public int Calls,Maximum;
+        public int Calls,Maximum,Conditional;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken ct)
         {
             lock(_gate){Calls++;_active++;Maximum=Math.Max(Maximum,_active);}
-            try {await Task.Delay(25,ct);return new(HttpStatusCode.OK){Content=new ByteArrayContent(Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg=="))};}
+            try
+            {
+                await Task.Delay(25, ct);
+                var bytes = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==");
+                if (request.Headers.IfNoneMatch.Any())
+                {
+                    if (Interlocked.Increment(ref Conditional) == 1) return new(HttpStatusCode.NotModified);
+                    bytes = [.. bytes, 0];
+                }
+                var content = new ByteArrayContent(bytes);
+                if (request.RequestUri!.AbsolutePath.EndsWith("/truncated.png", StringComparison.Ordinal))
+                    content.Headers.ContentLength = bytes.Length + 16;
+                var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+                if (request.RequestUri.AbsolutePath.EndsWith("/C0.png", StringComparison.Ordinal))
+                    response.Headers.ETag = new(Conditional < 2 ? "\"v1\"" : "\"v2\"");
+                return response;
+            }
             finally{lock(_gate)_active--;}
+        }
+    }
+
+    private sealed class ItemCatalog : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/runesReforged.json", StringComparison.Ordinal))
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("[]") });
+
+            var items = Enumerable.Range(1, 100).ToDictionary(id => id, id => new
+            {
+                name = $"Objeto {id}",
+                inStore = id != 2,
+                gold = new { purchasable = id != 3 },
+                maps = new Dictionary<int, bool> { [11] = id <= 3, [12] = false }
+            });
+            var json = System.Text.Json.JsonSerializer.Serialize(new { data = items });
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json) });
         }
     }
 }

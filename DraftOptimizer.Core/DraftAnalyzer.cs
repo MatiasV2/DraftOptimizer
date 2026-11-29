@@ -87,6 +87,59 @@ public sealed class DraftAnalyzer(Dataset data, Dataset context)
         _championRatings[(id, role)] = rating;
         return rating;
     }
+
+    internal DraftAnalysisResult? AnalyzeDirectMatchup(int championId, Role role, TeamComposition allies, TeamComposition enemies)
+    {
+        double rating = ChampionRating(championId, role), variance = _championVariance[(championId, role)];
+        int matchups = 0, synergies = 0, inferred = 0;
+        var evidence = new List<double>();
+        void Add(TeamComposition team, Role otherRole, double weight, bool matchup)
+        {
+            if (!team.Picks.TryGetValue(otherRole, out var other) || other == championId) return;
+            var pair = PairRating(championId, role, other, otherRole, matchup);
+            if (!pair.Evidence) return;
+            if (team.InferredRoles.Contains(otherRole)) { weight *= 0.5; inferred++; }
+            rating += weight * pair.Rating;
+            variance += weight * weight * pair.Variance;
+            evidence.Add(pair.Games);
+            if (matchup) matchups++; else synergies++;
+        }
+
+        switch (role)
+        {
+            case Role.Top:
+                Add(enemies, role, 1, true);
+                break;
+            case Role.Middle:
+                Add(enemies, role, 1, true);
+                Add(enemies, Role.Jungle, .25, true);
+                Add(allies, Role.Jungle, .25, false);
+                break;
+            case Role.Bottom:
+            case Role.Support:
+                Add(enemies, Role.Bottom, .5, true);
+                Add(enemies, Role.Support, .5, true);
+                Add(allies, role == Role.Bottom ? Role.Support : Role.Bottom, .5, false);
+                break;
+            case Role.Jungle:
+                foreach (var lane in Enum.GetValues<Role>())
+                {
+                    Add(enemies, lane, lane == Role.Jungle ? .25 : .125, true);
+                    if (lane != Role.Jungle) Add(allies, lane, .25, false);
+                }
+                break;
+        }
+        if (evidence.Count == 0) return null;
+        var margin = WinrateConfidence.Z * Math.Sqrt(variance);
+        return new(ToWinrate(rating), matchups, synergies, inferred, allies.Picks.Count, enemies.Picks.Count)
+        {
+            HasConfidence = true,
+            ConfidenceLower = ToWinrate(rating - margin),
+            ConfidenceUpper = ToWinrate(rating + margin),
+            EvidenceGames = evidence.Min(),
+            ConfidenceSources = evidence.Count + 1
+        };
+    }
     private double ContextRating(int id, Role role)
     {
         if (_contextRatings.TryGetValue((id, role), out var rating)) return rating;

@@ -1,9 +1,9 @@
 using DraftOptimizer.Core;
 using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
 using System;
 using System.Linq;
-using System.Text;
-using System.Text.Json;
 
 namespace DraftOptimizer;
 public sealed partial class MainWindow
@@ -30,38 +30,70 @@ public sealed partial class MainWindow
         _previewKey = key; _previewProfile = profile;
         PreviewTitle.Text = champion.Name + " - " + role;
         PreviewState.Text = state;
-        PreviewSource.Text = profile == null ? "Diamante+ · región Global · posición seleccionada" : StatisticsSourceLabel(profile.Source) + " · " + profile.Patch + (recommendation == null ? "" : $" · Runas: {recommendation.RuneWinrate:P1} ({recommendation.RuneGames:N0} games) · Build: {recommendation.BuildWinrate:P1} ({recommendation.BuildGames:N0} games) · límite ≥ {recommendation.ConfidenceScore:P1}");
-        PreviewSpells.Text = profile == null ? "Pendientes de carga" : profile.Spell1Id == 0 ? (profile.Perks.Length == 0 ? "Se buscarán con las runas en Lolalytics al confirmar" : "Se mantienen los hechizos del cliente") :
-            $"D · {_data.SummonerSpellName(spells.D)}   F · {_data.SummonerSpellName(spells.F)}";
-        if (profile == null) { PreviewRunes.Text = "Pendientes de carga"; PreviewItems.Text = "La configuración aparecerá aquí al estar preparada."; return; }
-        string Name(string table, int id) => _data.DisplayName(table, id);
-        PreviewRunes.Text = profile.Perks.Length == 0 ? "Este perfil contiene solo objetos. Sus runas se completarán desde Diamante+ al confirmar." : string.Join("\n", profile.Perks.Select((id, i) => Name(i >= 6 ? "statShardData" : "runeData", id)));
-        var items = new StringBuilder("Alternativas por posición: elige una opción y no repitas objetos.\n\n");
-        if (profile.SkillPriority.Length > 0) items.AppendLine("Maxeo: " + string.Join(" > ", profile.SkillPriority) + "\n");
+        PreviewSource.Text = profile == null ? "Diamante+ · región Global · posición seleccionada" : StatisticsSourceLabel(profile.Source) + " · " + profile.Patch;
+        PreviewRunes.Children.Clear();
+        PreviewShards.Children.Clear();
+        PreviewSpells.Children.Clear();
+        PreviewItems.Children.Clear();
+        PreviewItemSetTitle.Text = profile == null ? "Conjunto de objetos" : profile.LeagueItemSetTitle(champion.Name);
+        PreviewSkills.Visibility = profile?.SkillPriority.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        PreviewSkills.ToolTip = profile?.SkillPriority.Length > 0 ? "Maxeo · " + string.Join(" → ", profile.SkillPriority) : null;
+        if (profile == null) return;
+        if (spells.D > 0)
+            PreviewSpells.Children.Add(PreviewIcon(_data.SummonerSpellChoice(spells.D), $"D · {_data.SummonerSpellName(spells.D)}"));
+        if (spells.F > 0)
+            PreviewSpells.Children.Add(PreviewIcon(_data.SummonerSpellChoice(spells.F), $"F · {_data.SummonerSpellName(spells.F)}"));
+        if (profile.Perks.Length > 0)
+        {
+            var runes = _data.Choices("runeData").ToDictionary(rune => rune.Id);
+            foreach (var id in profile.Perks.Take(6))
+                if (runes.TryGetValue(id, out var rune)) PreviewRunes.Children.Add(PreviewIcon(rune));
+            foreach (var id in profile.Perks.Skip(6))
+                PreviewShards.Children.Add(PreviewIcon(_data.ShardChoice(id)));
+        }
+
         foreach (var block in profile.Blocks)
         {
-            items.AppendLine(ItemBlockText.CleanTitle(block.Name));
+            var title = ItemBlockText.CleanTitle(block.Name);
+            PreviewItems.Children.Add(new TextBlock { Text = title, TextWrapping = TextWrapping.Wrap, Margin = new(0, 4, 0, 4) });
+            var icons = new WrapPanel();
             var slot = block.Name.StartsWith("Objeto ") && block.Name.Length > 7 && char.IsDigit(block.Name[7]) ? "item" + block.Name[7]
                 : block.Name.StartsWith("Objetos tempranos") ? "early"
                 : block.Name.StartsWith("Objetos ganadores") ? "winning"
                 : block.Name.StartsWith("Botas") ? "boots"
                 : block.Name.StartsWith("Alternativas · item") ? block.Name["Alternativas · ".Length..] : "start";
-            foreach (var group in block.Items.GroupBy(id => id))
+            foreach (var id in block.Items)
             {
-                var evidence = profile.ItemEvidence.FirstOrDefault(x => x.ItemId == group.Key && x.Slot == slot);
-                items.Append("• ").Append(Name("itemData", group.Key));
-                if (group.Count() > 1) items.Append(" ×").Append(group.Count());
+                var item = _data.ItemChoice(id);
+                var tooltip = item.Name;
+                var evidence = profile.ItemEvidence.FirstOrDefault(x => x.ItemId == id && x.Slot == slot);
                 if (evidence is { Games: > 0, Winrate: >= 0 and <= 1 })
                 {
                     var interval = WinrateConfidence.Wilson(evidence.Winrate * evidence.Games, evidence.Games);
-                    items.Append($" · {interval.Lower:P1}");
+                    tooltip += $" · límite ≥ {interval.Lower:P1}";
                 }
-                else if (slot != "start" && profile.Source.StartsWith("Lolalytics")) items.Append(" · muestra menor a 200 partidas");
-                items.AppendLine();
+                else if (slot != "start" && profile.Source.StartsWith("Lolalytics", StringComparison.Ordinal))
+                    tooltip += " · muestra menor a 200 partidas";
+                icons.Children.Add(PreviewIcon(item, tooltip));
             }
-            items.AppendLine();
+            PreviewItems.Children.Add(icons);
         }
-        PreviewItems.Text = items.ToString();
+    }
+
+    private static Border PreviewIcon(Choice choice, string? tooltip = null, double size = 35)
+    {
+        var tile = new Border
+        {
+            Width = size,
+            Height = size,
+            Padding = new(2),
+            Margin = new(0, 0, 4, 4),
+            Background = System.Windows.Media.Brushes.Transparent,
+            ToolTip = tooltip ?? choice.Name,
+            Child = new PortraitImage { Url = choice.IconUrl }
+        };
+        AutomationProperties.SetName(tile, tooltip ?? choice.Name);
+        return tile;
     }
     private void PreviewEditClick(object sender, RoutedEventArgs e)
     {

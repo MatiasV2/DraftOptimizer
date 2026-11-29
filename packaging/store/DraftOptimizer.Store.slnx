@@ -1,0 +1,14 @@
+<Solution>
+  <Configurations>
+    <BuildType Name="Debug" />
+    <BuildType Name="Release" />
+    <Platform Name="x64" />
+  </Configurations>
+  <Project Path="../../DraftOptimizer.Core/DraftOptimizer.Core.csproj">
+    <Platform Solution="*|x64" Project="x64" />
+  </Project>
+  <Project Path="../../DraftOptimizer.Wpf/DraftOptimizer.Wpf.csproj">
+    <Platform Solution="*|x64" Project="x64" />
+  </Project>
+  <Project Path="DraftOptimizer.Package.wapproj" Type="C7167F0D-BC9F-4E6E-AFE1-012C56B48DB5" Id="802448A7-4D6B-4B16-8F4A-D4EE14B0EF45" />
+</Solution>

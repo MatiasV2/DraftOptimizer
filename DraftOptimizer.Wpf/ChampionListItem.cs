@@ -20,7 +20,7 @@ public sealed class ChampionListItem : INotifyPropertyChanged
     public void SetPortraitPatch(string patch) { if (_portraitPatch == patch) return; _portraitPatch = patch; Changed(nameof(PortraitUrl)); }
     public string ConfidenceRank => _confidencePlacement is { } confidence ? $"#{confidence.Rank}" : "—";
     public string ConfidenceTooltip => _confidencePlacement is { } confidence
-        ? $"{(Recommendation?.HasDraftConfidence == true ? "Confianza del draft" : "Confianza global")} · {confidence.Score:F1} · puesto {confidence.Rank} de {confidence.Total}"
+        ? $"{(Recommendation?.UsesDirectMatchup == true ? "Confianza del match directo" : Recommendation?.HasDraftConfidence == true ? "Confianza del draft" : "Confianza global")} · {confidence.Score:F1} · puesto {confidence.Rank} de {confidence.Total}"
         : "Sin datos de confianza";
     public string ConfidenceColor
     {
@@ -55,7 +55,9 @@ public sealed class ChampionListItem : INotifyPropertyChanged
     public string Label => !Available ? "No disponible en el draft actual" : Recommendation is { UsesGlobalConfidence: true, IsAram: true } aram
         ? $"WR ARAM {aram.BaseWinrate:P1} · {aram.Games:N0} partidas · confianza {aram.Score:F1}\nLolalytics Emerald+ · rango {aram.ConfidenceInterval.Lower:P1}–{aram.ConfidenceInterval.Upper:P1}"
         : Recommendation is { UsesGlobalConfidence: true } global
-        ? $"WR del rol {global.BaseWinrate:P1} · {global.Games:N0} partidas del rol · confianza global {global.Score:F1}\n{Role} · rango {global.ConfidenceInterval.Lower:P1}–{global.ConfidenceInterval.Upper:P1} · sin picks"
+        ? $"WR del rol {global.BaseWinrate:P1} · {global.Games:N0} partidas del rol · confianza global {global.Score:F1}\n{Role} · rango {global.ConfidenceInterval.Lower:P1}–{global.ConfidenceInterval.Upper:P1}"
+        : Recommendation is { UsesDirectMatchup: true } direct
+        ? $"WR match directo {direct.DraftWinrate:P1} · confianza {direct.Score:F1}\nRango {direct.ConfidenceInterval.Lower:P1}–{direct.ConfidenceInterval.Upper:P1} · {direct.ContextSamples} cruces y sinergias · WR base {direct.BaseWinrate:P1}"
         : Recommendation is { } stats
         ? $"WR draft {(stats.DraftWinrate.HasValue ? stats.DraftWinrate.Value.ToString("P1") : "—")} · confianza {(stats.HasDraftConfidence ? stats.Score.ToString("F1") : "—")}\nRango del draft {(stats.HasDraftConfidence ? $"{stats.ConfidenceInterval.Lower:P1}–{stats.ConfidenceInterval.Upper:P1}" : "sin draft/contexto")} · {stats.ContextSamples} pares · WR base {stats.BaseWinrate:P1}"
         : "Sin estadísticas suficientes para calcular confianza";

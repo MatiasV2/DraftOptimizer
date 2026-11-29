@@ -10,13 +10,13 @@ public static class DraftComputation
 {
     // Capture leases before scheduling: replacing the catalogue cannot dispose a worker's JSON.
     public static async Task<DraftComputationResult> CalculateAsync(Dataset data, Dataset? context, Role role,
-        DraftSession? snapshot, HashSet<int>? pickable, bool includeLocalSelection, bool summary, CancellationToken ct, bool calculateSuggestions = true)
+        DraftSession? snapshot, HashSet<int>? pickable, bool includeLocalSelection, bool summary, CancellationToken ct, bool calculateSuggestions = true, bool directMatchup = false)
     {
         using var dataLease = data.Retain();
         using var contextLease = context?.Retain();
         return await Task.Run(() =>
         {
-            List<Suggestion> suggestions = calculateSuggestions ? data.Suggest(role, snapshot, context, pickable, includeLocalSelection, ct) : [];
+            List<Suggestion> suggestions = calculateSuggestions ? data.Suggest(role, snapshot, context, pickable, includeLocalSelection, ct, directMatchup) : [];
             ct.ThrowIfCancellationRequested();
             var composition = summary && snapshot != null ? DraftRoleInference.Infer(data, context, snapshot) : null;
             var analysis = composition != null && context != null && snapshot!.HasCompositionPicks

@@ -24,7 +24,7 @@ public sealed class Dataset : IDisposable
     private Dataset? _suggestionCacheContext;
     private List<Suggestion>? _suggestionCache;
     private readonly Dictionary<(Role, double), IReadOnlyDictionary<int, ConfidencePlacement>> _globalConfidenceByRole = [];
-    private IReadOnlyDictionary<(string Table, int Id), string> _localizedNames = new Dictionary<(string, int), string>();
+    private LocalizedCatalog? _localizedCatalog;
     public Dataset(string text) : this(JsonDocument.Parse(text)) { }
     private Dataset(JsonDocument document)
     {
@@ -46,21 +46,64 @@ public sealed class Dataset : IDisposable
     public string NameOf(int id) => Champions.FirstOrDefault(c => c.Id == id)?.Name ?? (id == 0 ? "—" : id.ToString());
     public string DisplayName(string table, int id)
     {
-        var translations = Volatile.Read(ref _localizedNames);
-        if (translations.TryGetValue((table, id), out var translated)) return translated;
+        var translations = Volatile.Read(ref _localizedCatalog)?.Names;
+        if (translations != null && translations.TryGetValue((table, id), out var translated)) return translated;
         if (Root.TryGetProperty(table, out var values) && values.ValueKind == JsonValueKind.Object && values.TryGetProperty(id.ToString(), out var value) && value.TryGetProperty("name", out var name)) return name.GetString() ?? id.ToString();
         return id.ToString();
     }
-    public void ApplyLocalizedNames(IReadOnlyDictionary<(string Table, int Id), string> names) => Interlocked.Exchange(ref _localizedNames, names);
+    public void ApplyLocalizedCatalog(LocalizedCatalog catalog) => Interlocked.Exchange(ref _localizedCatalog, catalog);
     public List<Choice> Choices(string key) => Root.GetProperty(key).EnumerateObject()
         .Select(p =>
         {
             var id = int.Parse(p.Name);
-            string? icon = key == "itemData" ? $"https://ddragon.leagueoflegends.com/cdn/{Patch}/img/item/{id}.png" :
-                p.Value.TryGetProperty("icon", out var iconNode) && iconNode.GetString() is { Length: > 0 } path
-                    ? $"https://ddragon.leagueoflegends.com/cdn/img/{path}" : null;
-            return new Choice(id, DisplayName(key, id), icon);
+            string? icon = p.Value.TryGetProperty("icon", out var iconNode) && iconNode.GetString() is { Length: > 0 } path
+                ? $"https://ddragon.leagueoflegends.com/cdn/img/{path}" : null;
+            return key switch
+            {
+                "itemData" => ItemChoice(id),
+                "statShardData" => ShardChoice(id),
+                _ => new Choice(id, DisplayName(key, id), icon)
+            };
         }).OrderBy(c => c.Name).ToList();
+
+    public bool HasShopItemCatalog => Volatile.Read(ref _localizedCatalog)?.ShopItemMaps != null;
+
+    public IEnumerable<Choice> ShopItems(ItemGameMode requiredModes)
+    {
+        var shopItemMaps = Volatile.Read(ref _localizedCatalog)?.ShopItemMaps;
+        if (shopItemMaps == null || !Root.TryGetProperty("itemData", out var items)) yield break;
+
+        foreach (var (id, maps) in shopItemMaps)
+        {
+            if (maps.Length == 0 || !items.TryGetProperty(id.ToString(), out _)) continue;
+            var modes = maps.Aggregate(ItemGameMode.None, (flags, map) => flags | (map switch
+            {
+                11 => ItemGameMode.SummonersRift,
+                12 or 14 => ItemGameMode.Aram,
+                30 => ItemGameMode.Arena,
+                _ => ItemGameMode.Other
+            }));
+            if ((modes & requiredModes) != requiredModes) continue;
+            yield return ItemChoice(id) with
+            {
+                ItemModes = ItemModeLabel(maps)
+            };
+        }
+    }
+
+    public Choice ItemChoice(int id) => new(id, DisplayName("itemData", id), $"https://ddragon.leagueoflegends.com/cdn/{Patch}/img/item/{id}.png");
+
+    private static string ItemModeLabel(int[] maps) =>
+        string.Join(" · ", maps.OrderBy(map => map).Select(map => map switch
+        {
+            11 => "Grieta del Invocador",
+            12 or 14 => "ARAM",
+            21 => "Nexus Blitz",
+            22 => "Teamfight Tactics",
+            30 => "Arena",
+            35 => "Brawl",
+            _ => "Otros modos"
+        }).Distinct());
     public List<Choice> Runes(int path, int? slot = null) => Root.GetProperty("runeData").EnumerateObject()
         .Where(p => p.Value.GetProperty("pathId").GetInt32() == path && (slot == null || p.Value.GetProperty("slot").GetInt32() == slot))
         .Select(p => new Choice(int.Parse(p.Name), DisplayName("runeData", int.Parse(p.Name)),
@@ -68,7 +111,24 @@ public sealed class Dataset : IDisposable
     public int RuneSlot(int id) => Root.GetProperty("runeData").GetProperty(id.ToString()).GetProperty("slot").GetInt32();
     public List<Choice> Shards(int slot) => Root.GetProperty("statShardData").EnumerateObject()
         .Where(p => p.Value.GetProperty("positions").EnumerateArray().Any(s => s.GetProperty("slot").GetInt32() == slot))
-        .Select(p => new Choice(int.Parse(p.Name), DisplayName("statShardData", int.Parse(p.Name)))).ToList();
+        .Select(p => ShardChoice(int.Parse(p.Name))).ToList();
+
+    public Choice ShardChoice(int id)
+    {
+        var icon = id switch
+        {
+            5001 => "HealthScaling",
+            5005 => "AttackSpeed",
+            5007 => "CDRScaling",
+            5008 => "AdaptiveForce",
+            5010 => "MovementSpeed",
+            5011 => "HealthPlus",
+            5013 => "Tenacity",
+            _ => null
+        };
+        return new(id, DisplayName("statShardData", id),
+            icon == null ? null : $"https://raw.communitydragon.org/latest/game/assets/perks/statmods/statmods{icon.ToLowerInvariant()}icon.png");
+    }
 
     internal static bool SupportsSummonerSpell(int id, bool isAram) =>
         id is 1 or 3 or 4 or 6 or 7 or 14 or 21 || (isAram ? id is 13 or 32 : id is 11 or 12);
@@ -78,9 +138,18 @@ public sealed class Dataset : IDisposable
             ? spells.EnumerateObject()
                 .Select(entry => int.Parse(entry.Name))
                 .Where(id => SupportsSummonerSpell(id, isAram))
-                .Select(id => new Choice(id, SummonerSpellName(id)))
+                .Select(SummonerSpellChoice)
                 .OrderBy(spell => spell.Name).ToList()
             : [];
+
+    public Choice SummonerSpellChoice(int id)
+    {
+        string? key = null;
+        if (Root.TryGetProperty("summonerSpellData", out var spells) && spells.TryGetProperty(id.ToString(), out var spell)
+            && spell.TryGetProperty("id", out var spellKey) && spellKey.ValueKind == JsonValueKind.String)
+            key = spellKey.GetString();
+        return new(id, SummonerSpellName(id), key == null ? null : $"https://ddragon.leagueoflegends.com/cdn/{Patch}/img/spell/{key}.png");
+    }
 
     public string SummonerSpellName(int id) => id switch
     {
@@ -131,9 +200,9 @@ public sealed class Dataset : IDisposable
         for (int i = 0; i < 3; i++)
             if (!Shards(i).Any(x => x.Id == profile.Perks[i + 6])) throw new InvalidDataException($"Fragmento {i + 1} inválido.");
     }
-    public List<Suggestion> Suggest(Role role, DraftSession? draft, Dataset? context, HashSet<int>? pickable = null, bool includeLocalSelection = true, CancellationToken ct = default)
+    public List<Suggestion> Suggest(Role role, DraftSession? draft, Dataset? context, HashSet<int>? pickable = null, bool includeLocalSelection = true, CancellationToken ct = default, bool directMatchup = false)
     {
-        lock (_suggestionLock) { ct.ThrowIfCancellationRequested(); return SuggestCore(role, draft, context, pickable, includeLocalSelection, ct); }
+        lock (_suggestionLock) { ct.ThrowIfCancellationRequested(); return SuggestCore(role, draft, context, pickable, includeLocalSelection, ct, directMatchup); }
     }
     internal IReadOnlyDictionary<int, ConfidencePlacement> GlobalConfidenceByRole(Role role, CancellationToken ct)
     {
@@ -149,12 +218,12 @@ public sealed class Dataset : IDisposable
         }
     }
 
-    private List<Suggestion> SuggestCore(Role role, DraftSession? draft, Dataset? context, HashSet<int>? pickable, bool includeLocalSelection, CancellationToken ct)
+    private List<Suggestion> SuggestCore(Role role, DraftSession? draft, Dataset? context, HashSet<int>? pickable, bool includeLocalSelection, CancellationToken ct, bool directMatchup = false)
     {
         // Timer ticks do not alter the composition. Picks, intents, roles, bans/actions
         // and availability all participate in the key, including in-place mutations.
         var draftKey = draft == null ? "" : Json.Write(new { draft.GameId, draft.LocalPlayerCellId, draft.MyTeam, draft.TheirTeam, draft.Actions, Phase = draft.Timer?.Phase });
-        var cacheKey = $"{WinrateConfidence.LevelPercent}|{role}|{includeLocalSelection}|{draftKey}|{(pickable == null ? "all" : string.Join(',', pickable.OrderBy(x => x)))}";
+        var cacheKey = $"{WinrateConfidence.LevelPercent}|{role}|{includeLocalSelection}|{directMatchup}|{draftKey}|{(pickable == null ? "all" : string.Join(',', pickable.OrderBy(x => x)))}";
         if (_suggestionCacheKey == cacheKey && ReferenceEquals(context, _suggestionCacheContext) && _suggestionCache != null) return [.. _suggestionCache];
         var excluded = draft?.Unavailable(includeLocalSelection) ?? [];
         var result = new List<Suggestion>();
@@ -175,11 +244,13 @@ public sealed class Dataset : IDisposable
             if (games < 200) continue;
             if (!double.IsFinite(wins) || wins < 0 || wins > games) continue;
             var wr = wins / games;
-            var analysis = analyzer?.Analyze(composition!.Allies.WithCandidate(role, c.Id), composition.Enemies);
-            WinrateInterval? initial = global ? WinrateConfidence.Wilson(wins, games) : null;
+            var analysis = analyzer == null ? null : directMatchup
+                ? analyzer.AnalyzeDirectMatchup(c.Id, role, composition!.Allies, composition.Enemies)
+                : analyzer.Analyze(composition!.Allies.WithCandidate(role, c.Id), composition.Enemies);
+            WinrateInterval? initial = global || (directMatchup && analysis == null) ? WinrateConfidence.Wilson(wins, games) : null;
             double score = initial.HasValue ? initial.Value.Lower * 100 : analysis?.HasConfidence == true ? analysis.ConfidenceLower * 100 : 0;
             int pairs = analysis == null ? 0 : analysis.MatchupPairs + analysis.SynergyPairs;
-            result.Add(new(c, wr, games, score, pairs) { DraftAnalysis = analysis, GlobalConfidenceInterval = initial });
+            result.Add(new(c, wr, games, score, pairs) { DraftAnalysis = analysis, GlobalConfidenceInterval = initial, UsesDirectMatchup = directMatchup && analysis != null });
         }
         _suggestionCache = result.OrderByDescending(x => x.Score).ThenByDescending(x => x.Games).ThenBy(x => x.Champion.Id).ToList();
         _suggestionCacheKey = cacheKey; _suggestionCacheContext = context;

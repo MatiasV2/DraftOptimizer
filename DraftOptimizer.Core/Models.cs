@@ -26,12 +26,25 @@ public sealed record Champion(int Id, string Key, string Name)
 }
 public sealed record Choice(int Id, string Name, string? IconUrl = null)
 {
+    public string? ItemModes { get; init; }
+    public string AccessibleName => ItemModes == null ? ToString() : $"{this} · {ItemModes}";
     public override string ToString() => $"{Name} · {Id}";
+}
+[Flags]
+public enum ItemGameMode
+{
+    None = 0,
+    SummonersRift = 1,
+    Aram = 2,
+    Arena = 4,
+    Other = 8
 }
 public enum FlashKey { Profile, D, F }
 
 public sealed class BuildProfile
 {
+    public string LeagueItemSetTitle(string championName) => $"{championName} - {(IsAram ? "ARAM" : Role.ToString())}";
+
     public Guid Id { get; set; } = Guid.NewGuid();
     public string Name { get; set; } = "Mi configuración";
     public int ChampionId { get; set; }
@@ -76,6 +89,16 @@ public sealed record BuildRecommendationOptions(BuildOption Popular, BuildOption
 
     // The conservative lower bound decides the initial choice; ties favor the popular option.
     public BuildOption Recommended => HighestWinrate.ConfidenceScore > Popular.ConfidenceScore ? HighestWinrate : Popular;
+
+    public BuildOption SelectRunes(BuildOption? generated = null)
+    {
+        var measured = MostReliableRunes;
+        if (generated?.RuneConfidence is { } confidence &&
+            (measured?.RuneConfidence is not { } current || confidence.Lower > current.Lower ||
+             (Popular.RuneConfidence?.Lower == confidence.Lower && HighestWinrate.RuneConfidence?.Lower == confidence.Lower)))
+            return generated;
+        return measured ?? Recommended;
+    }
 }
 public sealed class ItemBlock
 {
@@ -162,6 +185,7 @@ public sealed record Suggestion(Champion Champion, double BaseWinrate, int Games
     public bool UsesGlobalConfidence => GlobalConfidenceInterval.HasValue;
     public double? DraftWinrate => DraftAnalysis?.Winrate;
     public bool HasDraftConfidence => DraftAnalysis?.HasConfidence == true;
+    public bool UsesDirectMatchup { get; init; }
     public bool HasConfidence => UsesGlobalConfidence || HasDraftConfidence;
     public WinrateInterval ConfidenceInterval => GlobalConfidenceInterval ?? (DraftAnalysis is { HasConfidence: true } analysis ? new(analysis.ConfidenceLower, analysis.ConfidenceUpper) : new(0, 1));
     public double ConfidenceScore => HasConfidence ? Score : 0;

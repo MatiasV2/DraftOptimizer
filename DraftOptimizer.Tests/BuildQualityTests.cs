@@ -157,6 +157,24 @@ static class BuildQualityTests
         runeOptions = LolalyticsProvider.ParseBuildOptions(runeVariants, 103, Role.Middle, "16.22", fixture["details"]);
         check(ReferenceEquals(runeOptions.MostReliableRunes, runeOptions.HighestWinrate),
             "Un winrate alto con muestra suficiente puede tener el mayor límite inferior para runas");
+        var generated = runeOptions.HighestWinrate.Profile;
+        var measuredGenerated = LolalyticsProvider.ScoreGeneratedRunes(generated, runeOptions, runeOptions);
+        check(measuredGenerated.RuneConfidence == runeOptions.HighestWinrate.RuneConfidence,
+            "Una página generada usa la medición conjunta de una página idéntica");
+        var unmatched = Json.Read<BuildProfile>(Json.Write(generated));
+        unmatched.Perks[0] = -1;
+        var unmeasured = LolalyticsProvider.ScoreGeneratedRunes(unmatched, runeOptions, runeOptions);
+        check(unmeasured.RuneConfidence == null && ReferenceEquals(runeOptions.SelectRunes(unmeasured), runeOptions.HighestWinrate),
+            "La página generada sin muestra conjunta no desplaza a una página medida");
+        var stronger = measuredGenerated with { RuneConfidence = WinrateConfidence.Wilson(9000, 10000) };
+        check(ReferenceEquals(runeOptions.SelectRunes(stronger), stronger),
+            "La página generada queda seleccionada si tiene el mayor límite inferior comparable");
+        var tiedOptions = new BuildRecommendationOptions(
+            runeOptions.Popular with { RuneConfidence = measuredGenerated.RuneConfidence },
+            runeOptions.HighestWinrate);
+        check(ReferenceEquals(tiedOptions.SelectRunes(measuredGenerated), measuredGenerated) &&
+            ReferenceEquals(runeOptions.SelectRunes(measuredGenerated), runeOptions.HighestWinrate),
+            "El empate entre las tres páginas favorece a la generada y un empate parcial conserva la opción medida");
         runeVariants["win"]!["runes"]!["wr"] = "NaN";
         runeOptions = LolalyticsProvider.ParseBuildOptions(runeVariants, 103, Role.Middle, "16.22", fixture["details"]);
         check(ReferenceEquals(runeOptions.MostReliableRunes, runeOptions.Popular) && runeOptions.HighestWinrate.RuneConfidence == null,

@@ -26,7 +26,7 @@ public sealed class LolalyticsProvider(HttpClient http)
         options.HighestWinrate.Profile.Name = $"{champion.Name} - {role} - mejor WR";
         return options;
     }
-    public async Task<BuildProfile> GetExperimentalRunePageAsync(Champion champion, Role role, Dataset catalog,
+    public async Task<BuildOption> GetExperimentalRunePageAsync(Champion champion, Role role, Dataset catalog,
         BuildRecommendationOptions options, CancellationToken ct = default)
     {
         using var lease = catalog.Retain();
@@ -36,9 +36,25 @@ public sealed class LolalyticsProvider(HttpClient http)
         return await Task.Run(() =>
         {
             var filtered = ParsePageOptions(html, champion.Id, role, catalog.Patch, expectedTier: DefaultTier);
-            return AssembleRunePage(catalog, options.Recommended.Profile, keystone.Path, keystone.Rune.Id,
+            var profile = AssembleRunePage(catalog, options.SelectRunes().Profile, keystone.Path, keystone.Rune.Id,
                 filtered.IndividualRuneStats);
+            return ScoreGeneratedRunes(profile, options, filtered);
         }, ct).ConfigureAwait(false);
+    }
+
+    internal static BuildOption ScoreGeneratedRunes(BuildProfile profile, BuildRecommendationOptions options,
+        BuildRecommendationOptions filtered)
+    {
+        // A page's joint result is usable only when the observed rune selections match the assembled page.
+        var measured = new[] { options.Popular, options.HighestWinrate, filtered.Popular, filtered.HighestWinrate }
+            .Where(option => option.RuneConfidence.HasValue && option.Profile.PrimaryStyleId == profile.PrimaryStyleId &&
+                option.Profile.SubStyleId == profile.SubStyleId &&
+                option.Profile.Perks.Take(4).SequenceEqual(profile.Perks.Take(4)) &&
+                option.Profile.Perks.Skip(4).Take(2).Order().SequenceEqual(profile.Perks.Skip(4).Take(2).Order()) &&
+                option.Profile.Perks.Skip(6).SequenceEqual(profile.Perks.Skip(6)))
+            .OrderByDescending(option => option.RuneGames).FirstOrDefault();
+        return new(profile, measured?.RuneWinrate, measured?.RuneGames, measured?.RuneConfidence,
+            null, null, null, measured?.RuneConfidence?.Lower ?? 0);
     }
 
     private sealed record RuneEvidence(int Id, int Games, double Lower);
@@ -99,7 +115,7 @@ public sealed class LolalyticsProvider(HttpClient http)
             Best(catalog.Shards(slot), $"el fragmento {slot + 1}", slot == 1 ? "f" : "").Id).ToArray();
         var profile = Json.Read<BuildProfile>(Json.Write(template));
         profile.Id = Guid.NewGuid();
-        profile.Name = "Runas por confianza (prueba)";
+        profile.Name = "Runas por confianza";
         profile.Source = $"Lolalytics · runas individuales filtradas por piedra angular · Wilson {WinrateConfidence.LevelLabel} · mínimo {MinimumRuneGames} partidas";
         profile.PrimaryStyleId = primaryPath;
         profile.SubStyleId = secondary.Path;

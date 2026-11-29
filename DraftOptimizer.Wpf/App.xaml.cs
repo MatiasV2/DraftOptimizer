@@ -7,9 +7,12 @@ namespace DraftOptimizer;
 
 public partial class App : Application
 {
+    private static readonly string CacheDirectory = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DraftOptimizer", "cache");
+
     internal PortraitImageLoader Portraits { get; } = new(
         new HttpClient { Timeout = TimeSpan.FromSeconds(20) },
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DraftOptimizer", "cache", "portraits"));
+        Path.Combine(CacheDirectory, "portraits"));
 
     protected override void OnExit(ExitEventArgs e)
     {

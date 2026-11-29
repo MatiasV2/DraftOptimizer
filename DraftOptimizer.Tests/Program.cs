@@ -7,6 +7,23 @@ void Check(bool condition, string name) { if (!condition) { Console.WriteLine("F
 void Reject(Action action, string name) { try { action(); } catch (Exception ex) when (ex is InvalidDataException or System.Text.Json.JsonException) { Check(true, name); return; } throw new Exception("FAIL: " + name); }
 using var data = new Dataset(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Data", "current-patch.json")));
 Check(data.Champions.Count > 160, "Catálogo de campeones real");
+using (var itemCatalogData = new Dataset("""
+{"version":"16.22.1","championData":{},"itemData":{"1":{},"2":{},"3":{},"4":{},"5":{},"6":{}}}
+"""))
+{
+    itemCatalogData.ApplyLocalizedCatalog(new(
+        new Dictionary<(string, int), string>(),
+        new Dictionary<int, int[]> { [1] = [11], [2] = [14, 12], [3] = [12, 11], [4] = [30, 99], [5] = [], [7] = [11] }));
+    var modes = itemCatalogData.ShopItems(ItemGameMode.None).OrderBy(item => item.Id).Select(item => item.ItemModes);
+    Check(modes.SequenceEqual(["Grieta del Invocador", "ARAM", "Grieta del Invocador · ARAM", "Arena · Otros modos"]),
+        "Lista objetos vigentes con mapas exclusivos y compartidos");
+    Check(itemCatalogData.ShopItems(ItemGameMode.SummonersRift | ItemGameMode.Aram).Select(item => item.Id).SequenceEqual([3]),
+        "El buscador exige disponibilidad en todos los modos marcados");
+    Check(itemCatalogData.ShopItems(ItemGameMode.Other).Select(item => item.Id).SequenceEqual([4]), "Otros modos incluye mapas ajenos a Grieta, ARAM y Arena");
+}
+Check(data.SummonerSpellChoice(4).IconUrl?.EndsWith("/img/spell/SummonerFlash.png") == true &&
+    data.ShardChoice(5011).IconUrl?.EndsWith("/statmodshealthplusicon.png") == true,
+    "Hechizos y fragmentos tienen iconos aptos para la caché");
 var profile = new BuildProfile { ChampionId = 103, Perks = [8112, 8126, 8138, 8106, 8226, 8210, 5008, 5008, 5001], Blocks = [new() { Name = "Inicio", Items = [1056, 2003, 2003] }] };
 // Select primary runes from the fixture to remain independent of perk removals.
 profile.Perks = Enumerable.Range(0, 4).Select(i => data.Runes(8100, i).First().Id).Concat(new[] { 8226, 8210, 5008, 5008, 5001 }).ToArray();
@@ -44,6 +61,13 @@ var contextDraft = new DraftSession { TheirTeam = [new() { ChampionId = 1, Assig
 var baseline = contextData.Suggest(Role.Middle, null, null).Single();
 var adjusted = contextData.Suggest(Role.Middle, contextDraft, contextData).Single();
 Check(baseline.UsesGlobalConfidence && adjusted.HasDraftConfidence && adjusted.DraftWinrate > baseline.BaseWinrate && adjusted.ContextSamples == 1, "Primer rival cambia confianza global por análisis contextual con matchup favorable");
+var direct = contextData.Suggest(Role.Middle, contextDraft, contextData, directMatchup: true).Single();
+Check(direct.UsesDirectMatchup && direct.ContextSamples == 1 &&
+    !contextData.Suggest(Role.Middle, contextDraft, contextData).Single().UsesDirectMatchup,
+    "Match directo usa el rival de la línea y mantiene separadas las cachés de ambos modos");
+contextDraft.TheirTeam[0].AssignedPosition = "top";
+Check(contextData.Suggest(Role.Middle, contextDraft, contextData, directMatchup: true).Single().UsesGlobalConfidence,
+    "Match directo vuelve a la confianza base si el rival revelado no es relevante para la línea");
 // Minimal Qwik graph exercises reference decoding, index-style mapping and identity checks.
 var qwikObjects = new JsonArray();
 string Base36(int n) { const string alphabet = "0123456789abcdefghijklmnopqrstuvwxyz"; return n < 36 ? alphabet[n].ToString() : Base36(n / 36) + alphabet[n % 36]; }

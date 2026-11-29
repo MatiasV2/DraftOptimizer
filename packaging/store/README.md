@@ -3,7 +3,7 @@
 ## Cuenta e identidad
 
 1. Abre https://storedeveloper.microsoft.com/ y crea la cuenta de desarrollador Windows con tu cuenta Microsoft. Para un proyecto personal no comercial, selecciona Individual; si publicas en relación con un negocio o profesión, revisa los criterios de Company. Completa la verificación de identidad y los acuerdos del portal.
-2. En Partner Center, Apps and games, elige New product → MSIX or PWA app. Reserva DraftOptimizer si está disponible. Si utilizas otro nombre, actualiza también DisplayName en AppxManifest.xml.
+2. En Partner Center, Apps and games, elige New product → MSIX or PWA app. Reserva DraftOptimizer si está disponible. Si utilizas otro nombre, actualiza también DisplayName en Package.appxmanifest.
 3. Abre Product management → Product identity y copia los valores exactos. No son el correo electrónico ni el nombre del repositorio.
 4. La identidad real ya está configurada: `MattPublisher.DraftOptimizer`, `CN=59AED0A7-0E86-4AD7-AC9B-E2A187A9F399`, `MattPublisher`. No necesitas crear variables en GitHub para este producto. Para sustituirla opcionalmente, usa Settings → Secrets and variables → Actions → Variables:
 
@@ -16,6 +16,12 @@
 Estos valores son identidad pública, no contraseñas. No se requieren secretos ni certificados para generar el MSIX para la Store.
 
 ## Generar el paquete
+
+### Desde Visual Studio
+
+Abre `DraftOptimizer.Store.slnx` con la carga de trabajo de escritorio .NET, las herramientas de empaquetado MSIX y Windows SDK 10.0.26100. Selecciona **Release | x64**. En el proyecto **DraftOptimizer.Package**, abre **Publish → Create App Packages** y elige el envío a Microsoft Store. Usa la aplicación reservada y la versión indicada en `Package.appxmanifest`, o increméntala si ya está en Partner Center. El archivo `.msixupload` se genera bajo `artifacts/store/visual-studio`.
+
+### Desde GitHub Actions o PowerShell
 
 Sube los cambios al repositorio. En Actions ejecuta **Microsoft Store MSIX**, elige la rama y una versión como `0.2.0.0`. Cada actualización debe incrementar la versión y el último componente debe ser 0. Descarga el artifact `DraftOptimizer-Microsoft-Store`, extrae el ZIP y envía el archivo `.msix` a Partner Center. El archivo `.sha256` permite comprobar su integridad.
 

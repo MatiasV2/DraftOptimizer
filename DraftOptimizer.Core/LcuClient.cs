@@ -300,7 +300,7 @@ public sealed class LcuClient : IDisposable
         var sets = document["itemSets"]?.AsArray() ?? new JsonArray();
         if (document["itemSets"] == null) document["itemSets"] = sets;
         var uid = $"draftoptimizer-{profile.Id:D}";
-        var title = profile.IsAram ? $"{dataset.NameOf(profile.ChampionId)} - ARAM" : $"{dataset.NameOf(profile.ChampionId)} - {profile.Role}";
+        var title = profile.LeagueItemSetTitle(dataset.NameOf(profile.ChampionId));
         var retained = retainedProfileIds?.ToHashSet() ?? [];
         retained.Add(profile.Id);
         for (int i = sets.Count - 1; i >= 0; i--)

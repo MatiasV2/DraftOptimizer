@@ -27,7 +27,7 @@ public sealed partial class MainWindow
         new(Role.Bottom, "Inferior"), new(Role.Support, "Soporte")
     ];
     private sealed record SimulationRoleOption(Role Role, string Label);
-    private sealed record SimulationTeamCard(string Name, string Position, Uri? Portrait);
+    private sealed record SimulationTeamCard(string Name, string Position, string? Portrait);
 
     private CancellationTokenSource? _simulationCancellation;
     private long _simulationVersion;
@@ -103,7 +103,7 @@ public sealed partial class MainWindow
             Role? role = known ? assigned : estimated is { Value: > 0 } pick ? pick.Key : null;
             var position = role is { } value ? SimulationRoles[(int)value].Label : "Línea desconocida";
             if (!known && role.HasValue) position += " · probable";
-            var portrait = champion == null || _data == null ? null : new Uri($"https://ddragon.leagueoflegends.com/cdn/{_data.Patch}/img/champion/{champion.Key}.png");
+            var portrait = champion == null || _data == null ? null : $"https://ddragon.leagueoflegends.com/cdn/{_data.Patch}/img/champion/{champion.Key}.png";
             return new SimulationTeamCard(champion?.Name ?? $"Campeón {player.ChampionId}", position, portrait);
         }).ToArray();
 

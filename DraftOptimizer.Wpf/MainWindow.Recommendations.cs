@@ -15,8 +15,8 @@ public sealed partial class MainWindow
     private CancellationTokenSource? _draftBuildOptionsCancellation;
     private bool _updatingBuildOptionControls;
     private bool _onlineBuildChosen;
-    private BuildProfile? _experimentalRuneProfile;
-    private CancellationTokenSource? _experimentalRuneCancellation;
+    private BuildOption? _generatedRuneOption;
+    private bool _buildOptionManuallySelected;
     private readonly System.Collections.Generic.List<RadioButton> _personalBuildButtons = [];
 
     private string? BuildOptionKey(int championId, Role role) => _data == null ? null : $"{_data.Patch}|{championId}|{role}|{_aramRoleMode}";
@@ -25,6 +25,7 @@ public sealed partial class MainWindow
     {
         if (_draftBuildOptions == null || _draftBuildOptionsKey != BuildOptionKey(championId, role)) return null;
         if (_personalBuildButtons.Any(button => button.IsChecked == true)) return null;
+        if (ExperimentalRuneOption.IsChecked == true) return _generatedRuneOption;
         return HighWinrateBuildOption.IsChecked == true ? _draftBuildOptions.HighestWinrate : _draftBuildOptions.Popular;
     }
 
@@ -34,7 +35,6 @@ public sealed partial class MainWindow
         {
             var personal = _personalBuildButtons.FirstOrDefault(button => button.IsChecked == true)?.Tag as BuildProfile;
             if (personal != null) return personal;
-            if (ExperimentalRuneOption.IsChecked == true && _experimentalRuneProfile != null) return _experimentalRuneProfile;
             if (_onlineBuildChosen && SelectedDraftBuildOption(championId, role) is { } online) return online.Profile;
         }
         return PersonalBuilds(championId, role, _aramRoleMode).FirstOrDefault()
@@ -77,9 +77,7 @@ public sealed partial class MainWindow
         }
         else if (selectedPersonalId.HasValue && _draftBuildOptions != null)
         {
-            PopularBuildOption.IsChecked = ReferenceEquals(_draftBuildOptions.Recommended, _draftBuildOptions.Popular);
-            HighWinrateBuildOption.IsChecked = ReferenceEquals(_draftBuildOptions.Recommended, _draftBuildOptions.HighestWinrate);
-            BuildOptionsStatus.Text = "Perfil quitado. Se seleccionó la recomendación de Lolalytics.";
+            ApplyDefaultRuneOption();
         }
         _updatingBuildOptionControls = false;
     }
@@ -98,15 +96,14 @@ public sealed partial class MainWindow
         _draftBuildOptionsCancellation?.Dispose();
         _draftBuildOptionsCancellation = null;
         _draftBuildOptions = null;
-        _experimentalRuneCancellation?.Cancel();
-        _experimentalRuneProfile = null;
+        _generatedRuneOption = null;
         ExperimentalRuneOption.IsChecked = false;
         ExperimentalRuneOption.Content = null;
         ExperimentalRuneOption.Visibility = Visibility.Collapsed;
-        ExperimentalRuneButton.Visibility = Visibility.Collapsed;
         ExperimentalRuneStatus.Visibility = Visibility.Collapsed;
         _draftBuildOptionsKey = key;
         _onlineBuildChosen = false;
+        _buildOptionManuallySelected = false;
         PopularBuildOption.IsChecked = false;
         HighWinrateBuildOption.IsChecked = false;
         _personalBuildButtons.Clear();
@@ -140,24 +137,13 @@ public sealed partial class MainWindow
             data.Validate(options.Popular.Profile);
             data.Validate(options.HighestWinrate.Profile);
             _draftBuildOptions = options;
-            ExperimentalRuneButton.IsEnabled = true;
-            ExperimentalRuneButton.Visibility = Visibility.Visible;
-            var reliableRunes = options.MostReliableRunes;
-            PopularBuildOption.Content = OptionContent("Opción 1 · Más popular", options.Popular,
-                ReferenceEquals(options.Popular, reliableRunes));
-            HighWinrateBuildOption.Content = OptionContent("Opción 2 · Mejor winrate", options.HighestWinrate,
-                ReferenceEquals(options.HighestWinrate, reliableRunes));
-            _updatingBuildOptionControls = true;
-            if (!_personalBuildButtons.Any(button => button.IsChecked == true))
-            {
-                PopularBuildOption.IsChecked = ReferenceEquals(options.Recommended, options.Popular);
-                HighWinrateBuildOption.IsChecked = ReferenceEquals(options.Recommended, options.HighestWinrate);
-            }
+            PopularBuildOption.Content = OptionContent("Más comunes", options.Popular);
+            HighWinrateBuildOption.Content = OptionContent("Mejor Winrate", options.HighestWinrate);
             PopularBuildOption.Visibility = Visibility.Visible;
             HighWinrateBuildOption.Visibility = Visibility.Visible;
-            _updatingBuildOptionControls = false;
-            if (!_personalBuildButtons.Any(button => button.IsChecked == true)) BuildOptionsStatus.Text = $"Predeterminada: {(ReferenceEquals(options.Recommended, options.Popular) ? "la más popular" : "la de mejor winrate")}. Puedes cambiarla.";
+            if (!_buildOptionManuallySelected) ApplyDefaultRuneOption();
             UpdateLoadoutPreview();
+            await LoadGeneratedRunesAsync(champion, role, data, options, cancellation.Token);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
         catch (Exception ex)
@@ -185,64 +171,64 @@ public sealed partial class MainWindow
         }
     }
 
-    private async void GenerateExperimentalRunes(object sender, RoutedEventArgs e)
+    private async Task LoadGeneratedRunesAsync(Champion champion, Role role, Dataset data,
+        BuildRecommendationOptions options, CancellationToken ct)
     {
-        if (SelectedChampion is not { } champion || _data is not { } data || _draftBuildOptions is not { } options) return;
-        var role = SelectedRole;
-        _experimentalRuneCancellation?.Cancel();
-        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_closed.Token);
-        _experimentalRuneCancellation = cancellation;
-        ExperimentalRuneButton.IsEnabled = false;
-        ExperimentalRuneStatus.Visibility = Visibility.Visible;
-        ExperimentalRuneStatus.Text = "Calculando runas por piedra angular…";
-
         try
         {
-            var profile = await new LolalyticsProvider(_http).GetExperimentalRunePageAsync(champion, role, data, options, cancellation.Token);
-            if (cancellation.IsCancellationRequested || !ReferenceEquals(options, _draftBuildOptions)) return;
-            _experimentalRuneProfile = profile;
-            ExperimentalRuneOption.Content = OptionContent("Runas por confianza (prueba)", profile);
+            var generated = await new LolalyticsProvider(_http).GetExperimentalRunePageAsync(champion, role, data, options, ct);
+            if (ct.IsCancellationRequested || !ReferenceEquals(options, _draftBuildOptions)) return;
+            _generatedRuneOption = generated;
+            ExperimentalRuneOption.Content = OptionContent("Por confianza", generated);
             ExperimentalRuneOption.Visibility = Visibility.Visible;
-            ExperimentalRuneOption.IsChecked = true;
-            ExperimentalRuneStatus.Text = "Basada en las estadísticas individuales de cada runa. La página armada no tiene un winrate conjunto medido.";
+            if (!_buildOptionManuallySelected) ApplyDefaultRuneOption();
+            UpdateLoadoutPreview();
         }
-        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
-        catch (Exception ex) when (!cancellation.IsCancellationRequested)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             ErrorLog.Write("Runas por confianza de Lolalytics", ex);
-            ExperimentalRuneStatus.Text = ex.Message;
-        }
-        finally
-        {
-            if (ReferenceEquals(_experimentalRuneCancellation, cancellation))
-            {
-                _experimentalRuneCancellation = null;
-                if (ReferenceEquals(options, _draftBuildOptions)) ExperimentalRuneButton.IsEnabled = true;
-            }
+            ExperimentalRuneStatus.Text = "Runas por confianza no disponibles.";
+            ExperimentalRuneStatus.Visibility = Visibility.Visible;
         }
     }
 
-    private UIElement OptionContent(string title, BuildOption option, bool mostReliableRunes)
+    private void ApplyDefaultRuneOption()
     {
-        var content = OptionContent(title, option.Profile);
-        if (option.RuneWinrate is { } winrate && option.RuneGames is { } games && option.RuneConfidence is { } interval)
+        if (_draftBuildOptions is not { } options) return;
+        var best = options.SelectRunes(_generatedRuneOption);
+        _updatingBuildOptionControls = true;
+        try
         {
-            var label = mostReliableRunes ? "Runas con mayor confianza" : "Runas";
-            content.Children.Add(new TextBlock
-            {
-                Text = $"{label} · {winrate:P1} en {games:N0} partidas\nLímite inferior de Wilson ({WinrateConfidence.LevelLabel}): {interval.Lower:P1}",
-                TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(0, 3, 0, 0)
-            });
+            _onlineBuildChosen = true;
+            foreach (var button in _personalBuildButtons) button.IsChecked = false;
+            PopularBuildOption.IsChecked = ReferenceEquals(best, options.Popular);
+            HighWinrateBuildOption.IsChecked = ReferenceEquals(best, options.HighestWinrate);
+            ExperimentalRuneOption.IsChecked = ReferenceEquals(best, _generatedRuneOption);
+            BuildOptionsStatus.Text = "";
         }
+        finally { _updatingBuildOptionControls = false; }
+    }
+
+    private UIElement OptionContent(string title, BuildOption option)
+    {
+        var content = OptionContent("", option.Profile, showSpells: false);
+        var confidence = option.RuneConfidence is { } interval ? interval.Lower.ToString("P1") : "Sin medición conjunta";
+        content.Children.Add(new TextBlock
+        {
+            Text = $"{title} · {confidence}",
+            ToolTip = $"Límite inferior de Wilson ({WinrateConfidence.LevelLabel}) para el conjunto de runas",
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 3, 0, 0)
+        });
         return content;
     }
 
-    private StackPanel OptionContent(string title, BuildProfile profile)
+    private StackPanel OptionContent(string title, BuildProfile profile, bool showSpells = true)
     {
         var content = new StackPanel { MaxWidth = 250 };
-        content.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
-        var icons = new StackPanel { Orientation = Orientation.Horizontal };
+        if (title.Length > 0) content.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
+        var icons = new WrapPanel();
         if (_data != null)
         {
             var choices = _data.Choices("runeData").Concat(_data.Choices("statShardData")).ToDictionary(choice => choice.Id);
@@ -255,14 +241,13 @@ public sealed partial class MainWindow
             }
         }
         content.Children.Add(icons);
-        if (_data != null && profile.Spell1Id > 0 && profile.Spell2Id > 0)
+        if (showSpells && _data != null && profile.Spell1Id > 0 && profile.Spell2Id > 0)
         {
-            content.Children.Add(new TextBlock
-            {
-                Text = $"{_data.SummonerSpellName(profile.Spell1Id)} + {_data.SummonerSpellName(profile.Spell2Id)}",
-                FontSize = 11,
-                TextWrapping = TextWrapping.Wrap
-            });
+            var spells = profile.SpellsFor(_favorites.FlashKey);
+            var spellIcons = new WrapPanel();
+            spellIcons.Children.Add(PreviewIcon(_data.SummonerSpellChoice(spells.D), size: 27));
+            spellIcons.Children.Add(PreviewIcon(_data.SummonerSpellChoice(spells.F), size: 27));
+            content.Children.Add(spellIcons);
         }
         return content;
     }
@@ -271,6 +256,7 @@ public sealed partial class MainWindow
     {
         if (_updatingBuildOptionControls || _draftBuildOptionsKey == null) return;
         var personal = _personalBuildButtons.FirstOrDefault(button => button.IsChecked == true)?.Tag as BuildProfile;
+        _buildOptionManuallySelected = true;
         _onlineBuildChosen = personal == null;
         _updatingBuildOptionControls = true;
         if (personal != null)
@@ -283,10 +269,7 @@ public sealed partial class MainWindow
             foreach (var button in _personalBuildButtons) button.IsChecked = false;
         }
         _updatingBuildOptionControls = false;
-        BuildOptionsStatus.Text = personal != null
-            ? $"Perfil personal elegido: {personal.Name}."
-            : ExperimentalRuneOption.IsChecked == true ? "Página experimental elegida."
-            : HighWinrateBuildOption.IsChecked == true ? "Opción 2 elegida: mejor winrate." : "Opción 1 elegida: más popular.";
+        BuildOptionsStatus.Text = "";
         UpdateLoadoutPreview();
     }
 }
