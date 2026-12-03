@@ -9,12 +9,7 @@ public static class BuildItemConfidence
     private const int MejaisSoulstealerId = 3041;
     public static List<BuildItemEvidence> RankWinning(IEnumerable<(int Id, double Winrate, int Games)> observations)
     {
-        var ranked = Rank("winning", observations, includeAll: true);
-        const int minimum = 5;
-        const double confidenceGap = .05;
-        if (ranked.Count <= minimum) return ranked;
-        var cutoff = ranked[minimum - 1].ConfidenceLower - confidenceGap;
-        return ranked.Where((item, index) => index < minimum || item.ConfidenceLower > cutoff + 1e-12).ToList();
+        return Rank("winning", observations, includeAll: true).TakeWhile(item => item.ConfidenceLower > .50).ToList();
     }
 
     public static List<BuildItemEvidence> Rank(string slot, IEnumerable<(int Id, double Winrate, int Games)> observations, int minimumCount = 4, bool fillFromSmallSamples = false, bool includeAll = false)

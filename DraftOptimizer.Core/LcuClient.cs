@@ -4,7 +4,6 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
 namespace DraftOptimizer.Core;
@@ -25,24 +24,29 @@ public sealed class LcuClient : IDisposable
 {
     private const int GuardianAngelItemId = 3026;
     private HttpClient? _client;
+    private string? _installDirectory;
     public LcuClient() { }
-    internal LcuClient(HttpClient client)
+    internal LcuClient(HttpClient client, string? installDirectory = null)
     {
         if (client.BaseAddress is not { Scheme: "https", Host: "127.0.0.1" }) throw new ArgumentException("LCU requiere HTTPS local.");
         _client = client;
+        _installDirectory = installDirectory;
     }
     public string? LockfilePath { get; set; }
     public bool Connected => _client != null;
-    public static async Task<LcuCredentials> DiscoverAsync(string? explicitPath, CancellationToken ct)
+    public static async Task<LcuCredentials> DiscoverAsync(string? explicitPath, CancellationToken ct) =>
+        (await DiscoverInstallationAsync(explicitPath, ct)).Credentials;
+
+    private static async Task<(LcuCredentials Credentials, string? Directory)> DiscoverInstallationAsync(string? explicitPath, CancellationToken ct)
     {
-        if (!string.IsNullOrWhiteSpace(explicitPath)) return LcuCredentials.ParseLockfile(await ReadSharedAsync(explicitPath, ct));
+        if (!string.IsNullOrWhiteSpace(explicitPath)) return (LcuCredentials.ParseLockfile(await ReadSharedAsync(explicitPath, ct)), Path.GetDirectoryName(Path.GetFullPath(explicitPath)));
         foreach (var process in Process.GetProcessesByName("LeagueClientUx").Concat(Process.GetProcessesByName("LeagueClient")))
         {
             using (process)
             try
             {
                 var path = Path.Combine(Path.GetDirectoryName(process.MainModule!.FileName)!, "lockfile");
-                if (File.Exists(path)) return LcuCredentials.ParseLockfile(await ReadSharedAsync(path, ct));
+                if (File.Exists(path)) return (LcuCredentials.ParseLockfile(await ReadSharedAsync(path, ct)), Path.GetDirectoryName(path));
             }
             catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException) { }
         }
@@ -50,7 +54,7 @@ public sealed class LcuClient : IDisposable
         using var ps = Process.Start(new ProcessStartInfo
         {
             FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe"),
-            Arguments = "-NoProfile -NonInteractive -Command \"Get-CimInstance Win32_Process -Filter 'Name = ''LeagueClientUx.exe''' | Select-Object -ExpandProperty CommandLine\"",
+            Arguments = "-NoProfile -NonInteractive -Command \"Get-CimInstance Win32_Process -Filter 'Name = ''LeagueClientUx.exe''' | Select-Object -First 1 | ForEach-Object { $_.ExecutablePath; $_.CommandLine }\"",
             RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true
         }) ?? throw new IOException("No se pudo detectar League.");
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -60,12 +64,14 @@ public sealed class LcuClient : IDisposable
             var outputTask = ps.StandardOutput.ReadToEndAsync(timeout.Token);
             var errorsTask = ps.StandardError.ReadToEndAsync(timeout.Token);
             await ps.WaitForExitAsync(timeout.Token);
-            var output = await outputTask;
+            var lines = (await outputTask).TrimEnd().Split('\n', 2);
+            var output = lines[^1];
             await errorsTask;
             var port = Regex.Match(output, @"--app-port=(\d+)");
             var password = Regex.Match(output, "--remoting-auth-token=([^\\s\"]+)");
             if (port.Success && password.Success && int.TryParse(port.Groups[1].Value, out var number) && number is > 0 and <= 65535)
-                return new(number, password.Groups[1].Value);
+                return (new(number, password.Groups[1].Value), lines.Length == 2 && Path.IsPathFullyQualified(lines[0].Trim())
+                    ? Path.GetDirectoryName(lines[0].Trim()) : null);
         }
         finally { if (!ps.HasExited) ps.Kill(); }
         throw new IOException("Abre el cliente de League o indica la ruta de su lockfile.");
@@ -79,7 +85,8 @@ public sealed class LcuClient : IDisposable
     public async Task ConnectAsync(CancellationToken ct = default)
     {
         Disconnect();
-        var credentials = await DiscoverAsync(LockfilePath, ct);
+        var (credentials, installDirectory) = await DiscoverInstallationAsync(LockfilePath, ct);
+        _installDirectory = installDirectory;
         var handler = new HttpClientHandler
         {
             UseProxy = false, AllowAutoRedirect = false,
@@ -227,7 +234,7 @@ public sealed class LcuClient : IDisposable
         var pages = await SendAsync(HttpMethod.Get, "lol-perks/v1/pages", null, ct);
         var runePageName = profile.IsAram ? "DraftOptimizer ARAM" : "DraftOptimizer";
         var existing = pages.EnumerateArray().FirstOrDefault(x => x.TryGetProperty("name", out var n) && n.GetString() == runePageName && x.TryGetProperty("isEditable", out var edit) && edit.GetBoolean());
-        // Reuse only our own page across game modes; never replace a personal page.
+        // Reuse our own page across game modes before creating another one.
         if (existing.ValueKind != JsonValueKind.Object)
             existing = pages.EnumerateArray().FirstOrDefault(x => x.TryGetProperty("name", out var n) &&
                 n.GetString() is "DraftOptimizer" or "DraftOptimizer ARAM" &&
@@ -238,7 +245,29 @@ public sealed class LcuClient : IDisposable
         if (existing.ValueKind == JsonValueKind.Object)
             await SendAsync(HttpMethod.Put, $"lol-perks/v1/pages/{existing.GetProperty("id").GetInt64()}", payload, ct);
         else
-            await SendAsync(HttpMethod.Post, "lol-perks/v1/pages", payload, ct);
+        {
+            try
+            {
+                await SendAsync(HttpMethod.Post, "lol-perks/v1/pages", payload, ct);
+            }
+            catch (RunePageLimitException)
+            {
+                await EnsureCurrentSummonerAsync(summonerId, ct);
+                pages = await SendAsync(HttpMethod.Get, "lol-perks/v1/pages", null, ct);
+                var oldest = pages.EnumerateArray()
+                    .Where(page => page.TryGetProperty("isEditable", out var editable) && editable.ValueKind == JsonValueKind.True &&
+                        page.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.Number && id.TryGetInt64(out var value) && value > 0)
+                    .OrderBy(page => page.TryGetProperty("lastModified", out var modified) &&
+                        modified.ValueKind == JsonValueKind.Number && modified.TryGetInt64(out var timestamp) && timestamp > 0
+                            ? timestamp : long.MaxValue)
+                    .ThenBy(page => page.GetProperty("id").GetInt64())
+                    .FirstOrDefault();
+                if (oldest.ValueKind == JsonValueKind.Undefined) throw;
+                await EnsureProfileChampionAsync(profile, ct, target);
+                await EnsureCurrentSummonerAsync(summonerId, ct);
+                await SendAsync(HttpMethod.Put, $"lol-perks/v1/pages/{oldest.GetProperty("id").GetInt64()}", payload, ct);
+            }
+        }
         await EnsureCurrentSummonerAsync(summonerId, ct);
     }
     public async Task<long> CurrentSummonerIdAsync(CancellationToken ct = default)
@@ -286,78 +315,67 @@ public sealed class LcuClient : IDisposable
         await SendAsync(HttpMethod.Patch, "lol-champ-select/v1/session/my-selection", new { spell1Id, spell2Id }, ct);
     }
 
-    public async Task ImportItemsAsync(BuildProfile profile, Dataset dataset, CancellationToken ct = default, FinalLoadoutTarget? target = null, IReadOnlySet<Guid>? retainedProfileIds = null)
+    public async Task ImportItemsAsync(BuildProfile profile, Dataset dataset, CancellationToken ct = default, FinalLoadoutTarget? target = null)
     {
         dataset.Validate(profile, requireRunes: false);
-        var importedBlocks = profile.Blocks.Where(block => block.Name is not
-            ("Núcleo · más popular" or "Núcleo · mejor winrate" or "Núcleo popular · sin datos para confianza")).ToArray();
-        if (importedBlocks.Length == 0)
-            throw new InvalidDataException("El perfil debe incluir al menos un bloque de objetos para enviarlo a League.");
         await EnsureProfileChampionAsync(profile, ct, target);
         var summonerId = await CurrentSummonerIdAsync(ct);
-        var path = $"lol-item-sets/v1/item-sets/{summonerId}/sets";
-        var document = JsonNode.Parse((await SendAsync(HttpMethod.Get, path, null, ct)).GetRawText())!.AsObject();
-        var sets = document["itemSets"]?.AsArray() ?? new JsonArray();
-        if (document["itemSets"] == null) document["itemSets"] = sets;
-        var uid = $"draftoptimizer-{profile.Id:D}";
-        var title = profile.LeagueItemSetTitle(dataset.NameOf(profile.ChampionId));
-        var retained = retainedProfileIds?.ToHashSet() ?? [];
-        retained.Add(profile.Id);
-        for (int i = sets.Count - 1; i >= 0; i--)
-        {
-            var old = sets[i];
-            var oldUid = old?["uid"]?.ToString();
-            if (string.IsNullOrWhiteSpace(oldUid) || !oldUid.StartsWith("draftoptimizer-", StringComparison.OrdinalIgnoreCase) ||
-                old?["title"]?.ToString() != title ||
-                old?["associatedChampions"] is not JsonArray champions || !champions.Any(x => int.TryParse(x?.ToString(), out var id) && id == profile.ChampionId)) continue;
-            var oldId = oldUid["draftoptimizer-".Length..];
-            if (Guid.TryParse(oldId, out var profileId) && !retained.Contains(profileId)) sets.RemoveAt(i);
-        }
+        var root = _installDirectory ?? throw new InvalidOperationException("Indica el lockfile en Ruta de League para localizar la carpeta de instalación.");
+        var champion = dataset.Champions.Single(c => c.Id == profile.ChampionId);
+        if (string.IsNullOrEmpty(champion.Key) || !champion.Key.All(char.IsAsciiLetterOrDigit))
+            throw new InvalidDataException("El identificador de carpeta del campeón es inválido.");
+        var directory = Path.Combine(root, "Config", "Champions", champion.Key, "Recommended");
+        var uid = $"draftoptimizer-{profile.ChampionId}-{profile.ItemSetPosition}";
+        var title = profile.LeagueItemSetTitle(champion.Name);
         var set = new
         {
-            uid, title, type = "custom", map = "any", mode = "any", associatedMaps = profile.AssociatedMaps,
+            uid, title, type = "custom", map = profile.AssociatedMaps switch { [11] => "SR", [12] => "HA", _ => "any" }, mode = "any", associatedMaps = profile.AssociatedMaps,
             associatedChampions = new[] { profile.ChampionId }, preferredItemSlots = Array.Empty<object>(), sortrank = 0,
-            blocks = importedBlocks.Select(b => new { type = ItemBlockText.CleanTitle(b.Name), hideIfSummonerSpell = b.HideIfSummonerSpell, showIfSummonerSpell = b.ShowIfSummonerSpell, items = b.Items.GroupBy(i => i).Select(g => new { id = g.Key.ToString(), count = g.Count() + (g.Key == GuardianAngelItemId ? 1 : 0) }) })
+            blocks = profile.Blocks.Select(b => new { type = ItemBlockText.CleanTitle(b.Name), hideIfSummonerSpell = b.HideIfSummonerSpell, showIfSummonerSpell = b.ShowIfSummonerSpell, items = b.Items.GroupBy(i => i).Select(g => new { id = g.Key.ToString(), count = g.Count() + (g.Key == GuardianAngelItemId ? 1 : 0) }) })
         };
-        var node = JsonSerializer.SerializeToNode(set, Json.Options)!.AsObject();
-        var blocks = node["blocks"]!.AsArray();
-        var index = sets.Select((x, i) => (x, i)).Where(p => p.x?["uid"]?.GetValue<string>() == uid).Select(p => p.i).DefaultIfEmpty(-1).First();
-        if (index >= 0) sets[index] = node; else sets.Add(node);
-        while (true)
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(set, Json.Options);
+        Directory.CreateDirectory(directory);
+        var destination = Path.Combine(directory, uid + ".json");
+        var temporary = Path.Combine(directory, $"{uid}-{Guid.NewGuid():N}.tmp");
+        try
         {
+            await File.WriteAllBytesAsync(temporary, bytes, ct);
             await EnsureProfileChampionAsync(profile, ct, target);
             await EnsureCurrentSummonerAsync(summonerId, ct);
+            ct.ThrowIfCancellationRequested();
+            File.Move(temporary, destination, overwrite: true);
+            RemovePreviousItemSets(directory, destination, title);
+        }
+        finally
+        {
+            File.Delete(temporary);
+        }
+    }
+
+    private static void RemovePreviousItemSets(string directory, string destination, string title)
+    {
+        foreach (var path in Directory.EnumerateFiles(directory, "*.json"))
+        {
+            if (string.Equals(path, destination, StringComparison.OrdinalIgnoreCase)) continue;
             try
             {
-                await SendAsync(HttpMethod.Put, path, document, ct);
-                break;
+                using var document = JsonDocument.Parse(File.ReadAllBytes(path));
+                var set = document.RootElement;
+                if (set.ValueKind != JsonValueKind.Object || !set.TryGetProperty("title", out var name) ||
+                    name.ValueKind != JsonValueKind.String) continue;
+                var previousTitle = name.GetString();
+                var filename = Path.GetFileNameWithoutExtension(path);
+                const string legacyPrefix = "draftoptimizer-";
+                var legacy = previousTitle == title["DF: ".Length..] &&
+                    filename.StartsWith(legacyPrefix, StringComparison.OrdinalIgnoreCase) &&
+                    Guid.TryParseExact(filename[legacyPrefix.Length..], "D", out _) &&
+                    set.TryGetProperty("uid", out var uid) && uid.ValueKind == JsonValueKind.String &&
+                    string.Equals(uid.GetString(), filename, StringComparison.OrdinalIgnoreCase);
+                if (previousTitle == title || legacy) File.Delete(path);
             }
-            catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.RequestEntityTooLarge)
-            {
-                if (!RemoveLastImportedItem(blocks)) throw;
-            }
+            catch (JsonException) { /* Leave unrecognized files in place. */ }
+            catch (FileNotFoundException) { /* Another import already removed this file. */ }
         }
-        await EnsureCurrentSummonerAsync(summonerId, ct);
-        var savedDocument = JsonNode.Parse((await SendAsync(HttpMethod.Get, path, null, ct)).GetRawText())!.AsObject();
-        var saved = savedDocument["itemSets"] is JsonArray savedSets && savedSets.Any(item =>
-            item is JsonObject savedSet && savedSet["uid"]?.ToString() == uid && savedSet["associatedChampions"] is JsonArray champions &&
-            champions.Any(champion => int.TryParse(champion?.ToString(), out var associatedId) && associatedId == profile.ChampionId));
-        if (!saved) throw new IOException("League respondió al envío, pero la build no aparece en los conjuntos de la cuenta activa. Comprueba que sigues conectado a la cuenta correcta y vuelve a intentarlo.");
-        await EnsureCurrentSummonerAsync(summonerId, ct);
-    }
-    private static bool RemoveLastImportedItem(JsonArray blocks)
-    {
-        var lastBlock = blocks.LastOrDefault(block => block!["items"]!.AsArray().Count > 0);
-        if (lastBlock == null) return false;
-
-        var items = lastBlock["items"]!.AsArray();
-        // Keep at least one item so a successful retry still imports a usable set.
-        if (items.Count == 1 && !blocks.Any(block => block != lastBlock && block!["items"]!.AsArray().Count > 0))
-            return false;
-
-        items.RemoveAt(items.Count - 1);
-        if (items.Count == 0) blocks.Remove(lastBlock);
-        return true;
     }
 
     private async Task<JsonElement> SendAsync(HttpMethod method, string path, object? body, CancellationToken ct)
@@ -365,15 +383,7 @@ public sealed class LcuClient : IDisposable
         var client = _client ?? throw new InvalidOperationException("Conecta primero con League.");
         if (path.StartsWith('/') || path.Contains(":") || path.Contains("..")) throw new ArgumentException("Ruta LCU inválida.");
         using var request = new HttpRequestMessage(method, path);
-        var isItemSetUpdate = method == HttpMethod.Put &&
-            path.StartsWith("lol-item-sets/v1/item-sets/", StringComparison.Ordinal);
-        if (body != null)
-        {
-            // League can reject chunked item-set updates. Send the JSON with a known length.
-            request.Content = isItemSetUpdate
-                ? new StringContent(JsonSerializer.Serialize(body, Json.Options), System.Text.Encoding.UTF8, "application/json")
-                : JsonContent.Create(body, options: Json.Options);
-        }
+        if (body != null) request.Content = JsonContent.Create(body, options: Json.Options);
         using var response = await client.SendAsync(request, ct);
         if (!response.IsSuccessStatusCode)
         {
@@ -382,39 +392,22 @@ public sealed class LcuClient : IDisposable
             {
                 var detail = await response.Content.ReadAsStringAsync(ct);
                 ErrorLog.Write("League rechazó crear página de runas", new InvalidDataException(detail.Length > 1000 ? detail[..1000] : detail));
-                throw new HttpRequestException("League rechazó crear la página de runas (HTTP 400). Comprueba que esta cuenta tenga un espacio libre para una página editable y que las runas estén disponibles. Si están ocupadas, libera un espacio en League y pulsa Reintentar. No se reemplazaron páginas personales.", null, response.StatusCode);
+                if (detail.Contains("Maximum pages reached", StringComparison.OrdinalIgnoreCase))
+                    throw new RunePageLimitException();
+                throw new HttpRequestException("League rechazó crear la página de runas (HTTP 400). Comprueba que las runas elegidas estén disponibles y pulsa Reintentar.", null, response.StatusCode);
             }
             var message = $"League rechazó {method} {path}: HTTP {(int)response.StatusCode}.";
-            Exception? diagnostic = null;
-            if (isItemSetUpdate)
-            {
-                try
-                {
-                    var detail = await response.Content.ReadAsStringAsync(ct);
-                    const int maxDetailLength = 2000;
-                    var excerpt = detail.Length > maxDetailLength ? detail[..maxDetailLength] + "…" : detail;
-                    var responseDetail = string.IsNullOrWhiteSpace(excerpt)
-                        ? "League no incluyó detalles en la respuesta."
-                        : $"Respuesta de League: {excerpt}";
-                    var setCount = body is JsonObject itemSetDocument && itemSetDocument["itemSets"] is JsonArray itemSets
-                        ? itemSets.Count : 0;
-                    diagnostic = new InvalidDataException(
-                        $"Solicitud de conjuntos: {request.Content?.Headers.ContentLength} bytes, {setCount} conjuntos. {responseDetail}");
-                    if (response.StatusCode == HttpStatusCode.RequestEntityTooLarge)
-                        message = "League rechazó el envío porque el conjunto de datos de objetos supera el tamaño permitido (HTTP 413).";
-                }
-                catch (Exception ex) when (ex is IOException or HttpRequestException)
-                {
-                    diagnostic = new IOException("No se pudo leer el detalle de la respuesta de League.", ex);
-                }
-            }
-            throw new HttpRequestException(message, diagnostic, response.StatusCode);
+            throw new HttpRequestException(message, null, response.StatusCode);
         }
         var text = await response.Content.ReadAsStringAsync(ct);
         if (string.IsNullOrWhiteSpace(text)) return JsonSerializer.SerializeToElement(new { });
         using var parsed = JsonDocument.Parse(text);
         return parsed.RootElement.Clone();
     }
-    public void Disconnect() { _client?.Dispose(); _client = null; }
+    public void Disconnect() { _client?.Dispose(); _client = null; _installDirectory = null; }
     public void Dispose() => Disconnect();
+
+    private sealed class RunePageLimitException() : HttpRequestException(
+        "League alcanzó el límite de páginas de runas y no se encontró una página editable para reemplazar.",
+        null, HttpStatusCode.BadRequest);
 }

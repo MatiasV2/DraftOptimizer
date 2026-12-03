@@ -6,7 +6,7 @@ using System.Text.Json.Nodes;
 
 static class WorkflowTests
 {
-    public static async Task RunAsync(Action<bool, string> check, Dataset data, BuildProfile valid)
+    public static async Task RunAsync(Action<bool, string> check, Dataset data, BuildProfile valid, string leagueRoot)
     {
         var a = new ChampionListItem(new(103, "Ahri", "Ahri")); var b = new ChampionListItem(new(80, "Pantheon", "Pantheon"));
         var rows = new ObservableCollection<ChampionListItem> { a, b }; int resets = 0, replacements = 0, moves = 0;
@@ -84,7 +84,7 @@ static class WorkflowTests
         check(completed.IsFinalization, "Todos los picks completados identifican el cierre aunque el temporizador aún no cambie");
 
         var lateHandler = new FakeLeague { Completed = true, InProgress = false, ChampionId = 103 };
-        using var lateLcu = new LcuClient(new HttpClient(lateHandler) { BaseAddress = new Uri("https://127.0.0.1:29999/") });
+        using var lateLcu = new LcuClient(new HttpClient(lateHandler) { BaseAddress = new Uri("https://127.0.0.1:29999/") }, leagueRoot);
         using var lateController = new LoadoutCoordinator();
         var lateBuild = Json.Read<BuildProfile>(Json.Write(personal));
         lateBuild.Spell1Id = 4; lateBuild.Spell2Id = 14;
@@ -100,26 +100,26 @@ static class WorkflowTests
         var pendingLateImport = lateController.Pending;
         lateFetch.SetResult(lateBuild);
         await pendingLateImport;
-        check(lateHandler.Writes.Count == 3 &&
+        check(lateHandler.Writes.Count == 2 &&
             lateHandler.Writes.Any(write => write.Path.EndsWith("/pages/42")) &&
-            lateHandler.Writes.Any(write => write.Path.EndsWith("/sets")) &&
+            File.Exists(Path.Combine(leagueRoot, "Config", "Champions", "Ahri", "Recommended", "draftoptimizer-103-Middle.json")) &&
             lateHandler.Writes.Any(write => write.Path.EndsWith("/my-selection") && write.Body["spell2Id"]!.GetValue<int>() == 4),
             "Abrir después del lock-in aplica runas, objetos y hechizos al terminar la descarga sin esperar otro sondeo");
         lateController.Observe(new("ChampSelect", Draft()), data, Role.Middle, null, true,
             (_, _, _, _, _) => throw new Exception("Descarga duplicada"), ApplyLate);
         await lateController.Pending;
-        check(lateHandler.Writes.Count == 3, "El sondeo posterior al arranque no repite la importación ya completada");
+        check(lateHandler.Writes.Count == 2, "El sondeo posterior al arranque no repite la importación ya completada");
         lateController.Reset();
         lateController.Observe(new("ChampSelect", Draft(true)), data, Role.Middle, lateBuild, true,
             (_, _, _, _, _) => throw new Exception("Perfil personal ignorado"), ApplyLate);
         await lateController.Pending;
-        check(lateHandler.Writes.Count == 6, "Abrir durante finalización vuelve a importar el perfil personal de la partida");
+        check(lateHandler.Writes.Count == 4, "Abrir durante finalización vuelve a importar el perfil personal de la partida");
 
         var handler = new FakeLeague { RemainingMs = 3000, TimerPhase = "FINALIZATION", Completed = true };
-        using var lcu = new LcuClient(new HttpClient(handler) { BaseAddress = new Uri("https://127.0.0.1:29999/") });
+        using var lcu = new LcuClient(new HttpClient(handler) { BaseAddress = new Uri("https://127.0.0.1:29999/") }, leagueRoot);
         var target = new FinalLoadoutTarget(700, 103, Role.Middle);
         await lcu.ImportRunesAsync(personal, data, target: target); await lcu.ImportItemsAsync(personal, data, target: target);
-        check(handler.Writes.Count == 2, "LCU permite runas y objetos durante FINALIZATION del campeón correcto");
+        check(handler.Writes.Count == 1, "LCU permite runas y objetos durante FINALIZATION del campeón correcto");
         int writes = handler.Writes.Count; handler.GameId = 701;
         try { await lcu.ImportRunesAsync(personal, data, target: target); } catch (InvalidOperationException) { }
         check(handler.Writes.Count == writes, "LCU cancela carga automática si cambió la partida");

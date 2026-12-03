@@ -93,7 +93,8 @@ Reject(() => LolalyticsProvider.ParsePage(fixture, 1, Role.Middle, "16.22"), "Re
 Reject(() => LolalyticsProvider.ParsePage(fixture, 103, Role.Top, "16.22"), "Rechaza build con posición diferente");
 Reject(() => LolalyticsProvider.ParsePage(fixture, 103, Role.Middle, "16.23"), "Rechaza build con parche diferente");
 var handler = new FakeLeague();
-using var lcu = new LcuClient(new HttpClient(handler) { BaseAddress = new Uri("https://127.0.0.1:29999/") });
+var leagueRoot = Path.Combine(Environment.CurrentDirectory, "work", "league-test-" + Guid.NewGuid());
+using var lcu = new LcuClient(new HttpClient(handler) { BaseAddress = new Uri("https://127.0.0.1:29999/") }, leagueRoot);
 await lcu.PickAsync(103, false);
 Check(handler.Writes.Last().Path.EndsWith("/actions/9") && handler.Writes.Last().Body["completed"]!.GetValue<bool>() == false, "Preselección usa la acción local sin confirmar");
 await lcu.PickAsync(103, true);
@@ -107,28 +108,29 @@ Check(handler.Writes.Count == writeCount, "Fuera de turno no genera escritura");
 handler.InProgress = true;
 await lcu.ImportRunesAsync(profile, data);
 Check(handler.Writes.Last().Method == "PUT" && handler.Writes.Last().Path.EndsWith("/pages/42") && handler.Writes.Last().Body["selectedPerkIds"]!.AsArray().Count == 9, "Actualiza exclusivamente la página DraftOptimizer");
+var recommended = Path.Combine(leagueRoot, "Config", "Champions", "Ahri", "Recommended");
+Directory.CreateDirectory(recommended);
+var otherFile = Path.Combine(recommended, "personal.json");
+await File.WriteAllTextAsync(otherFile, "{}");
+writeCount = handler.Writes.Count;
 await lcu.ImportItemsAsync(profile, data);
-var itemDocument = handler.Writes.Last().Body;
-Check(itemDocument["itemSets"]!.AsArray().Count == 2 && itemDocument["itemSets"]![0]!["uid"]!.GetValue<string>() == "other-app" && itemDocument["timestamp"]!.GetValue<int>() == 123, "Importación conserva otros conjuntos y metadatos");
-Check(itemDocument["itemSets"]![1]!["blocks"]![0]!["items"]![1]!["count"]!.GetValue<int>() == 2, "Conjunto de League agrupa las dos pociones");
-await lcu.ImportItemsAsync(profile, data);
-Check(handler.Writes.Last().Body["itemSets"]!.AsArray().Count == 2, "Reimportar el perfil no duplica conjuntos");
-var retryHandler = new FakeLeague { MaxImportedItemEntries = 1 };
-using var retryLcu = new LcuClient(new HttpClient(retryHandler) { BaseAddress = new Uri("https://127.0.0.1:29999/") });
-var retryProfile = new BuildProfile
-{
-    ChampionId = 103,
-    Blocks = [profile.Blocks[0], new() { Name = "Núcleo · más popular", Items = [6655] }, new() { Name = "Más tarde", Items = [1056] }]
-};
-await retryLcu.ImportItemsAsync(retryProfile, data);
-var retryBlocks = retryHandler.Writes.Select(write => write.Body["itemSets"]![1]!["blocks"]!.AsArray()).ToArray();
-Check(retryBlocks[0].Count == 2 && retryBlocks[0][1]!["type"]!.GetValue<string>() == "Más tarde", "El primer envío omite el núcleo de un perfil anterior");
-Check(retryBlocks.Length == 3 && retryBlocks[0].Count == 2 && retryBlocks[1].Count == 1 &&
-    retryBlocks[1][0]!["items"]!.AsArray().Count == 2 &&
-    retryBlocks[2][0]!["items"]!.AsArray().Count == 1 && retryBlocks[2][0]!["items"]![0]!["id"]!.GetValue<string>() == "1056" &&
-    retryHandler.Writes.All(write => write.Body["itemSets"]![0]!["uid"]!.GetValue<string>() == "other-app") &&
-    retryProfile.Blocks.Count == 3 && retryProfile.Blocks[0].Items.Length == 3,
-    "HTTP 413 quita la última entrada por intento y conserva el perfil local y los conjuntos ajenos");
+var itemFile = Path.Combine(recommended, "draftoptimizer-103-Middle.json");
+var itemSet = JsonNode.Parse(await File.ReadAllTextAsync(itemFile))!;
+Check(itemSet["blocks"]![0]!["items"]![1]!["count"]!.GetValue<int>() == 2, "Conjunto local agrupa las dos pociones");
+var revised = Json.Read<BuildProfile>(Json.Write(profile));
+var legacyUid = $"draftoptimizer-{profile.Id:D}";
+await File.WriteAllTextAsync(Path.Combine(recommended, legacyUid + ".json"), Json.Write(new { uid = legacyUid, title = "Ahri - Middle" }));
+await File.WriteAllTextAsync(Path.Combine(recommended, "duplicate.json"), Json.Write(new { title = "DF: Ahri - Middle" }));
+var otherLane = Path.Combine(recommended, "top.json");
+await File.WriteAllTextAsync(otherLane, Json.Write(new { title = "DF: Ahri - Top" }));
+revised.Id = Guid.NewGuid();
+revised.Blocks.Clear();
+revised.Blocks.Add(new() { Name = "Objetos ganadores", Items = [6655, 1056, 2003] });
+await lcu.ImportItemsAsync(revised, data);
+var revisedBlocks = JsonNode.Parse(await File.ReadAllTextAsync(itemFile))!["blocks"]!.AsArray();
+Check(revisedBlocks.Count == revised.Blocks.Count && revisedBlocks.Last()!["items"]!.AsArray().Count == 3 &&
+    Directory.GetFiles(recommended).Length == 3 && File.Exists(otherLane) && await File.ReadAllTextAsync(otherFile) == "{}" && handler.Writes.Count == writeCount,
+    "Reimportar actualiza el archivo completo y conserva los conjuntos ajenos sin escrituras HTTP");
 handler.ChampionId = 1;
 writeCount = handler.Writes.Count;
 try { await lcu.ImportRunesAsync(profile, data); throw new Exception("Perfil de otro campeón aceptado"); } catch (InvalidOperationException) { }
@@ -167,8 +169,8 @@ var nativeImport = BuildImporter.Parse(Json.Write(profile), data, Role.Middle).S
 Check(nativeImport.Id != profile.Id && nativeImport.Perks.SequenceEqual(profile.Perks), "Mantiene compatibilidad con perfiles nativos y genera nueva identidad");
 handler.ChampionId = 80;
 await lcu.ImportItemsAsync(pantheon, data);
-var importedSet = handler.Writes.Last().Body["itemSets"]!.AsArray().Last()!;
-Check(importedSet["associatedChampions"]![0]!.GetValue<int>() == 80 && importedSet["associatedMaps"]![0]!.GetValue<int>() == 11 && importedSet["blocks"]!.AsArray().Count == 4, "Envía PantheonSR a LCU sin requerir runas y conserva mapa y bloques");
+var importedSet = JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(leagueRoot, "Config", "Champions", "Pantheon", "Recommended", "draftoptimizer-80-Top.json")))!;
+Check(importedSet["associatedChampions"]![0]!.GetValue<int>() == 80 && importedSet["associatedMaps"]![0]!.GetValue<int>() == 11 && importedSet["blocks"]!.AsArray().Count == 4, "Guarda PantheonSR en League sin requerir runas y conserva mapa y bloques");
 writeCount = handler.Writes.Count;
 try { await lcu.ImportRunesAsync(pantheon, data); throw new Exception("Se aceptaron runas ausentes"); } catch (InvalidDataException) { }
 Check(handler.Writes.Count == writeCount, "Aplicar runas de build de objetos no escribe en League");
@@ -198,11 +200,12 @@ await AutoDraftTests.RunAsync(Check);
 await ConfidenceTests.RunAsync(Check);
 DraftAnalysisTests.Run(Check);
 ItemBlockTextTests.Run(Check);
-await WorkflowTests.RunAsync(Check, data, profile);
+await WorkflowTests.RunAsync(Check, data, profile, leagueRoot);
 InitialConfidenceTests.Run(Check);
 NullStatisticsTests.Run(Check);
 SimulationTests.Run(Check);
-await BuildQualityTests.RunAsync(Check, data);
+await BuildQualityTests.RunAsync(Check, data, leagueRoot);
+Directory.Delete(leagueRoot, recursive: true);
 await AsyncWorkTests.RunAsync(Check);
 Console.WriteLine($"{passed} comprobaciones correctas.");
 if (failed > 0) { Console.WriteLine($"{failed} comprobaciones fallidas."); Environment.ExitCode = 1; }
@@ -226,12 +229,10 @@ sealed class FakeLeague : HttpMessageHandler
     public Action? OnPages { get; set; }
     public long SummonerId { get; set; } = 7;
     public string RunePages { get; set; } = """[{"id":99,"name":"No tocar","isEditable":true},{"id":42,"name":"DraftOptimizer","isEditable":true}]""";
-    public bool RejectRuneCreation { get; set; }
-    public int MaxImportedItemEntries { get; set; } = int.MaxValue;
+    public string? RuneCreationError { get; set; }
     public HashSet<int> Available { get; set; } = [103];
     public Action? OnPickable { get; set; }
     public List<(string Method, string Path, JsonNode Body)> Writes { get; } = [];
-    private string _sets = """{"timestamp":123,"itemSets":[{"uid":"other-app","title":"Mi build","blocks":[]}]}""";
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
     {
         var path = request.RequestUri!.AbsolutePath;
@@ -239,15 +240,9 @@ sealed class FakeLeague : HttpMessageHandler
         {
             var body = request.Content == null ? new JsonObject() : JsonNode.Parse(await request.Content.ReadAsStringAsync(ct))!;
             Writes.Add((request.Method.Method, path, body));
-            if (RejectRuneCreation && request.Method == HttpMethod.Post && path == "/lol-perks/v1/pages")
-                return new(System.Net.HttpStatusCode.BadRequest) { Content = new StringContent("{\"message\":\"Maximum pages reached\"}") };
-            if (path.EndsWith("/sets"))
-            {
-                var imported = body["itemSets"]!.AsArray().Last()!;
-                if (imported["blocks"]!.AsArray().Sum(block => block!["items"]!.AsArray().Count) > MaxImportedItemEntries)
-                    return new(HttpStatusCode.RequestEntityTooLarge);
-                _sets = body.ToJsonString();
-            }
+            if (RuneCreationError is { } error && request.Method == HttpMethod.Post && path == "/lol-perks/v1/pages")
+                return new(HttpStatusCode.BadRequest) { Content = new StringContent(Json.Write(new { message = error })) };
+            if (path.StartsWith("/lol-item-sets/")) throw new Exception("Escritura HTTP de objetos inesperada");
             if (ActionType == "ban" && request.Method == HttpMethod.Patch && path.EndsWith($"/actions/{ActionId}"))
             {
                 HoveredChampion = body["championId"]!.GetValue<int>();
@@ -263,7 +258,6 @@ sealed class FakeLeague : HttpMessageHandler
             "/lol-champ-select/v1/all-grid-champions" => """[{"id":103,"positionsFavorited":["MIDDLE","UTILITY","MIDDLE"]},{"id":238,"positionsFavorited":["middle","unknown"]},{"id":99,"positionsFavorited":[]}]""",
             "/lol-perks/v1/pages" => ReadPages(),
             "/lol-summoner/v1/current-summoner" => Json.Write(new { summonerId = SummonerId }),
-            "/lol-item-sets/v1/item-sets/7/sets" => _sets,
             _ => throw new Exception("Endpoint inesperado: " + path)
         };
         return new(System.Net.HttpStatusCode.OK) { Content = new StringContent(result, System.Text.Encoding.UTF8, "application/json") };

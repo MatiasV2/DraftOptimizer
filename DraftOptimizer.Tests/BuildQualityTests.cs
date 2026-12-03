@@ -3,7 +3,7 @@ using System.Text.Json.Nodes;
 
 static class BuildQualityTests
 {
-    public static async Task RunAsync(Action<bool, string> check, Dataset data)
+    public static async Task RunAsync(Action<bool, string> check, Dataset data, string leagueRoot)
     {
         var ranked = BuildItemConfidence.Rank("item1", [(1,.54,10000),(2,.58,200),(3,.99,20),(4,.535,10000),(5,.40,10000)]);
         check(ranked[0].ItemId == 1 && ranked.Any(x => x.ItemId == 4) && ranked.Count == 4 && ranked.All(x => x.ItemId != 3), "Objetos se ordenan por Wilson 99%, con cuatro alternativas elegibles y sin muestras <200");
@@ -72,22 +72,33 @@ static class BuildQualityTests
         var winners = expanded.ItemEvidence.Where(x => x.Slot == "winning").ToList();
         check(winningIndex > 0 && expanded.Blocks[winningIndex-1].Name.StartsWith("Objeto 2") &&
             !expanded.Blocks.Any(b => b.Name.StartsWith("Objeto 3") || b.Name.StartsWith("Objeto 4") || b.Name.StartsWith("Objeto 5")) &&
-            winners.Count == 5 && winners[0].ItemId == 3089 &&
+            winners.Select(x => x.ItemId).SequenceEqual([3089, 3041]) &&
             winners.Zip(winners.Skip(1)).All(x => x.First.ConfidenceLower >= x.Second.ConfidenceLower),
-            "Winning items siguen al objeto 2 por confianza y respetan el corte relativo al quinto puesto");
+            "Winning items siguen al objeto 2 por confianza y respetan el corte estricto del 50%");
         var winningCandidates = new (int Id, double Winrate, int Games)[] {
             (1,.70,10000),(2,.65,10000),(3,.60,10000),(4,.58,10000),(5,.56,10000),
             (6,.54,10000),(7,.40,10000),(8,1,1) };
         check(BuildItemConfidence.RankWinning(winningCandidates).Select(x => x.ItemId).SequenceEqual([1,2,3,4,5,6]),
-            "Winning items incluyen los cinco mejores y todos los adicionales a menos de cinco puntos de confianza del quinto");
-        check(BuildItemConfidence.RankWinning(winningCandidates.Select(x => (x.Id,.30,x.Games))).Count == 7,
-            "Incluye objetos con confianza similar al quinto aunque todos estén por debajo del 48%");
+            "Winning items incluyen todos los candidatos con límite inferior superior al 50%");
+        check(BuildItemConfidence.RankWinning(winningCandidates.Select(x => (x.Id,.30,x.Games))).Count == 0,
+            "Excluye todos los candidatos por debajo del umbral");
         check(BuildItemConfidence.RankWinning(winningCandidates.Take(3)).Count == 3 &&
             BuildItemConfidence.RankWinning([]).Count == 0,
             "Winning items admiten menos de cinco candidatos y listas vacías");
         var mejaiCandidates = winningCandidates.Select(x => (x.Id == 1 ? 3041 : x.Id, x.Winrate, x.Games));
-        check(BuildItemConfidence.RankWinning(mejaiCandidates.Select(x => (x.Item1,x.Item1 == 3041 ? .35 : .30,x.Games))).Count == 7,
-            "Mejai sigue el mismo corte relativo que los demás objetos ganadores");
+        check(BuildItemConfidence.RankWinning(mejaiCandidates.Select(x => (x.Item1,x.Item1 == 3041 ? .35 : .30,x.Games))).Count == 0,
+            "Mejai sigue el mismo umbral que los demás objetos ganadores");
+        var manyItems = expandedDetails.DeepClone();
+        var rows = new JsonArray();
+        for (int id = 1; id <= 20; id++)
+            rows.Add(new JsonArray(id, 60 + id, 0, 10000));
+        manyItems["earlyItem"] = rows.DeepClone();
+        manyItems["winningItem"] = rows;
+        var uncapped = LolalyticsProvider.ParseSummary(fixture["summary"]!, 103, Role.Middle, "16.22", manyItems);
+        var expectedIds = Enumerable.Range(1, 20).Reverse();
+        check(uncapped.Blocks.Single(b => b.Name == "Objetos tempranos").Items.SequenceEqual(expectedIds) &&
+            uncapped.Blocks.Single(b => b.Name.StartsWith("Objetos ganadores")).Items.SequenceEqual(expectedIds),
+            "Los bloques tempranos y ganadores incluyen veinte candidatos elegibles en orden de confianza");
         var expandedClone = Json.Read<BuildProfile>(Json.Write(expanded));
         data.Validate(expandedClone);
         check(expandedClone.ItemEvidence.SequenceEqual(expanded.ItemEvidence),
@@ -205,7 +216,7 @@ static class BuildQualityTests
         await controller.TickAsync(champions,null,draft,[103],new FavoriteSettings(),Role.Middle,DateTimeOffset.UtcNow,r=>{request=r;return Task.FromResult(true);});
         check(request is {ChampionId:103,Complete:false}, "Sin favoritos se preselecciona la mejor opción del rol sin confirmar a ciegas");
         var handler = new FakeLeague {Completed=true,TimerPhase="BAN_PICK",InProgress=false,ChampionId=103};
-        using var lcu = new LcuClient(new HttpClient(handler){BaseAddress=new Uri("https://127.0.0.1:29999/")});
+        using var lcu = new LcuClient(new HttpClient(handler){BaseAddress=new Uri("https://127.0.0.1:29999/")}, leagueRoot);
         var target = new FinalLoadoutTarget(700,103,Role.Middle,RequireFinalization:false);
         await lcu.ImportSummonerSpellsAsync(profile, data, target: target);
         var spellWrite = handler.Writes.Single();
@@ -213,9 +224,9 @@ static class BuildQualityTests
             spellWrite.Body["spell1Id"]!.GetValue<int>() == 4 && spellWrite.Body["spell2Id"]!.GetValue<int>() == 14 &&
             spellWrite.Body.AsObject().Count == 2, "LCU aplica D y F sin cambiar la skin");
         await lcu.ImportRunesAsync(profile,data,target:target); await lcu.ImportItemsAsync(profile,data,target:target);
-        var imported = handler.Writes.Last().Body["itemSets"]!.AsArray().Last()!;
-        check(imported["title"]!.GetValue<string>() == "Ahri - Middle" && imported["blocks"]!.AsArray().All(b => !b!["type"]!.GetValue<string>().Contains(" · confianza ")), "Título enviado solo contiene campeón y línea, sin sufijos en bloques");
-        check(handler.Writes.Count==3,"Cliente permite hechizos, runas y objetos de la misma partida justo después del lock-in");
+        var imported = JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(leagueRoot, "Config", "Champions", "Ahri", "Recommended", "draftoptimizer-103-Middle.json")))!;
+        check(imported["title"]!.GetValue<string>() == "DF: Ahri - Middle" && imported["blocks"]!.AsArray().All(b => !b!["type"]!.GetValue<string>().Contains(" · confianza ")), "Título enviado identifica DF, campeón y línea, sin sufijos en bloques");
+        check(handler.Writes.Count==2,"Cliente permite hechizos, runas y objetos de la misma partida justo después del lock-in");
         await lcu.ImportSummonerSpellsAsync(profile, data, target: target, flashKey: FlashKey.F);
         var flashWrite = handler.Writes.Last().Body;
         check(flashWrite["spell1Id"]!.GetValue<int>() == 14 && flashWrite["spell2Id"]!.GetValue<int>() == 4 && profile.Spell1Id == 4,
@@ -234,13 +245,27 @@ static class BuildQualityTests
         await lcu.ImportRunesAsync(profile,data,target:target);
         check(handler.Writes.Last().Method == "PUT" && handler.Writes.Last().Path.EndsWith("/pages/43"),
             "Al cambiar de cuenta reutiliza la página propia del otro modo sin crear una página adicional");
-        handler.RunePages = """[{"id":99,"name":"Personal","isEditable":true}]""";
-        handler.RejectRuneCreation = true;
+        handler.RunePages = """
+            [{"id":98,"name":"Reciente","isEditable":true,"lastModified":200},
+             {"id":99,"name":"Antigua","isEditable":true,"lastModified":100},
+             {"id":1,"name":"Predefinida","isEditable":false,"lastModified":50}]
+            """;
         var beforeFull = handler.Writes.Count;
-        try { await lcu.ImportRunesAsync(profile,data,target:target); check(false,"Explica el rechazo de crear página"); }
-        catch (HttpRequestException ex) { check(ex.StatusCode == System.Net.HttpStatusCode.BadRequest && ex.Message.Contains("espacio libre"),
-            "El rechazo de creación explica el espacio de páginas y conserva HTTP 400 sin reintentos transitorios"); }
-        check(handler.Writes.Skip(beforeFull).All(w => w.Method == "POST"), "Una cuenta con páginas ocupadas no provoca cambios ni borrados de páginas personales");
+        await lcu.ImportRunesAsync(profile, data, target: target);
+        check(handler.Writes.Skip(beforeFull).Select(w => w.Method).SequenceEqual(["POST"]),
+            "Crea una página si queda espacio");
+        handler.RuneCreationError = "Maximum pages reached";
+        beforeFull = handler.Writes.Count;
+        await lcu.ImportRunesAsync(profile, data, target: target);
+        check(handler.Writes.Skip(beforeFull).Select(w => w.Method).SequenceEqual(["POST", "PUT"]) &&
+            handler.Writes.Last().Path.EndsWith("/pages/99"), "Al alcanzar el límite reemplaza la página editable menos reciente");
+        handler.RuneCreationError = "Invalid perk selection";
+        beforeFull = handler.Writes.Count;
+        bool rejectedRunes = false;
+        try { await lcu.ImportRunesAsync(profile, data, target: target); }
+        catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.BadRequest) { rejectedRunes = true; }
+        check(rejectedRunes && handler.Writes.Skip(beforeFull).Select(w => w.Method).SequenceEqual(["POST"]),
+            "Una selección de runas rechazada no reemplaza ninguna página");
         handler.OnPages = () => handler.SummonerId++;
         beforeFull = handler.Writes.Count;
         try { await lcu.ImportRunesAsync(profile,data,target:target); check(false,"Detecta cambio durante lectura de runas"); }

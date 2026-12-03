@@ -43,7 +43,8 @@ public enum FlashKey { Profile, D, F }
 
 public sealed class BuildProfile
 {
-    public string LeagueItemSetTitle(string championName) => $"{championName} - {(IsAram ? "ARAM" : Role.ToString())}";
+    internal string ItemSetPosition => IsAram ? "ARAM" : Role.ToString();
+    public string LeagueItemSetTitle(string championName) => $"DF: {championName} - {ItemSetPosition}";
 
     public Guid Id { get; set; } = Guid.NewGuid();
     public string Name { get; set; } = "Mi configuración";

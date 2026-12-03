@@ -108,12 +108,19 @@ public sealed class DraftAnalyzer(Dataset data, Dataset context)
         switch (role)
         {
             case Role.Top:
-                Add(enemies, role, 1, true);
-                break;
             case Role.Middle:
                 Add(enemies, role, 1, true);
                 Add(enemies, Role.Jungle, .25, true);
                 Add(allies, Role.Jungle, .25, false);
+                if (role == Role.Top)
+                {
+                    foreach (var lane in Enum.GetValues<Role>())
+                    {
+                        if (lane is Role.Top or Role.Jungle) continue;
+                        Add(enemies, lane, .05, true);
+                        Add(allies, lane, .05, false);
+                    }
+                }
                 break;
             case Role.Bottom:
             case Role.Support:

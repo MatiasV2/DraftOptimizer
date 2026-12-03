@@ -289,16 +289,15 @@ public sealed class LolalyticsProvider(HttpClient http)
                     yield return (itemId, wr / 100, n);
             }
         }
-        void AddRanked(string slot, string title, JsonNode? candidates, bool includeAll = false, HashSet<int>? excluded = null, int minimumGames = 1, int maxItems = int.MaxValue)
+        void AddRanked(string slot, string title, JsonNode? candidates, bool includeAll = false, HashSet<int>? excluded = null, int minimumGames = 1)
         {
             var observations = Observations(candidates)
                 .Where(candidate => candidate.Games >= minimumGames && (slot != "boots" || candidate.Id != 9999) && excluded?.Contains(candidate.Id) != true);
             var ranked = slot == "winning" ? BuildItemConfidence.RankWinning(observations)
                 : BuildItemConfidence.Rank(slot, observations, fillFromSmallSamples: true, includeAll: includeAll);
             if (ranked.Count == 0) return;
-            var selected = ranked.Take(maxItems).ToArray();
-            evidence.AddRange(selected.Where(x => includeAll || x.Games >= BuildItemConfidence.MinimumGames));
-            blocks.Add(new() { Name = title, Items = selected.Select(x => x.ItemId).ToArray() });
+            evidence.AddRange(ranked.Where(x => includeAll || x.Games >= BuildItemConfidence.MinimumGames));
+            blocks.Add(new() { Name = title, Items = ranked.Select(x => x.ItemId).ToArray() });
         }
         bool hasPositions = details?["item1"] is JsonArray;
         if (hasPositions)
@@ -330,14 +329,14 @@ public sealed class LolalyticsProvider(HttpClient http)
                 .Select(x => x.Id).ToHashSet();
             int.TryParse(details["championGames"]?.ToString(), out var championGames);
             var earlyMinimum = EarlyItemSettings.Current.RequiredGames(championGames);
-            AddRanked("early", "Objetos tempranos", details["earlyItem"], includeAll: true, excluded: earlyExcluded, minimumGames: earlyMinimum, maxItems: 5);
+            AddRanked("early", "Objetos tempranos", details["earlyItem"], includeAll: true, excluded: earlyExcluded, minimumGames: earlyMinimum);
             AddRanked("boots", "Botas", details!["boots"]);
             for (int position = 1; position <= (details!["winningItem"] is JsonArray ? 2 : 5); position++)
             {
                 var max = position <= 3 && priority.Length >= position ? $" · maxear {priority[position - 1]}" : "";
                 AddRanked($"item{position}", $"Objeto {position}{max}", details![$"item{position}"]);
             }
-            AddRanked("winning", "Objetos ganadores · después del objeto 2", details!["winningItem"], includeAll: true, maxItems: 15);
+            AddRanked("winning", "Objetos ganadores · después del objeto 2", details!["winningItem"], includeAll: true);
         }
         else
         {
@@ -354,7 +353,7 @@ public sealed class LolalyticsProvider(HttpClient http)
             Spell1Id = spell1Id, Spell2Id = spell2Id,
             EarlySkills = early, SkillPriority = priority, ItemEvidence = evidence,
             Blocks = blocks.Where(b => b.Items.Length > 0).ToList(), AssociatedMaps = isAram ? [12] : [11],
-            Source = hasPositions ? (isAram ? $"Lolalytics · ARAM · Emerald+ · Global · Wilson {WinrateConfidence.LevelLabel} · confianza desde 200 partidas por posición; tempranos con filtro configurable; ganadores sin mínimo" : $"Lolalytics · Diamante+ · Global · Solo/Duo · Wilson {WinrateConfidence.LevelLabel} · confianza desde 200 partidas por posición; tempranos con filtro configurable; ganadores sin mínimo · mínimo 4 alternativas por posición si hay datos suficientes y hasta 2 inicios") : "Lolalytics · sin muestras por posición", Patch = patch
+            Source = hasPositions ? (isAram ? $"Lolalytics · ARAM · Emerald+ · Global · Wilson {WinrateConfidence.LevelLabel} · confianza desde 200 partidas por posición; tempranos con filtro configurable; ganadores con límite inferior superior al 50%" : $"Lolalytics · Diamante+ · Global · Solo/Duo · Wilson {WinrateConfidence.LevelLabel} · confianza desde 200 partidas por posición; tempranos con filtro configurable; ganadores con límite inferior superior al 50% · mínimo 4 alternativas por posición si hay datos suficientes y hasta 2 inicios") : "Lolalytics · sin muestras por posición", Patch = patch
         };
     }
 

@@ -973,7 +973,6 @@ public sealed partial class MainWindow : Window
         if (_editing != null && profile.ChampionId == _editing.ChampionId && profile.Role == _editing.Role && profile.PrimaryStyleId == _editing.PrimaryStyleId && profile.SubStyleId == _editing.SubStyleId && profile.Spell1Id == _editing.Spell1Id && profile.Spell2Id == _editing.Spell2Id && profile.Perks.SequenceEqual(_editing.Perks) && Json.Write(profile.Blocks) == Json.Write(_editing.Blocks)) { profile.Source = _editing.Source; profile.Patch = _editing.Patch; }
         return profile;
     }
-    private HashSet<Guid> RetainedProfileIds(BuildProfile profile) => _profiles.Where(p => p.ChampionId == profile.ChampionId && p.Role == profile.Role).Select(p => p.Id).Append(profile.Id).ToHashSet();
     private async Task SaveAsync()
     {
         if (!_profilesValid) throw new InvalidOperationException("Corrige o recupera profiles.json antes de guardar. El archivo original se ha conservado.");
@@ -1090,7 +1089,7 @@ public sealed partial class MainWindow : Window
     }, "Hechizos de invocador aplicados a League", alertOnFailure: true);
 
     private async void ImportRunesClick(object sender, RoutedEventArgs e) => await RunAsync(async () => await AutomaticRetry.RunAsync(token => _lcu.ImportRunesAsync(ReadProfile(), _data!, token), _closed.Token), "Runas aplicadas a League", alertOnFailure: true);
-    private async void ImportItemsClick(object sender, RoutedEventArgs e) => await RunAsync(async () => { await SaveAsync(); await AutomaticRetry.RunAsync(token => _lcu.ImportItemsAsync(_editing!, _data!, token, retainedProfileIds: RetainedProfileIds(_editing!)), _closed.Token); }, "Conjunto enviado y verificado en la cuenta activa de League", alertOnFailure: true);
+    private async void ImportItemsClick(object sender, RoutedEventArgs e) => await RunAsync(async () => { await SaveAsync(); await AutomaticRetry.RunAsync(token => _lcu.ImportItemsAsync(_editing!, _data!, token), _closed.Token); }, "Conjunto guardado en la carpeta del campeón en League", alertOnFailure: true);
     private async void LockfileClick(object sender, RoutedEventArgs e)
     {
         var box = new TextBox { Text = _lcu.LockfilePath ?? "", MinWidth = 420 };
@@ -1449,7 +1448,7 @@ public sealed partial class MainWindow : Window
                 {
                     await AutomaticRetry.RunAsync(token => _lcu.ImportRunesAsync(prepared, _data!, token, target), ct);
                     ct.ThrowIfCancellationRequested();
-                    await AutomaticRetry.RunAsync(token => _lcu.ImportItemsAsync(prepared, _data!, token, target, RetainedProfileIds(prepared)), ct);
+                    await AutomaticRetry.RunAsync(token => _lcu.ImportItemsAsync(prepared, _data!, token, target), ct);
                     if (prepared.Spell1Id != 0)
                     {
                         ct.ThrowIfCancellationRequested();
