@@ -32,16 +32,16 @@ public sealed partial class MainWindow
             {
                 var provider = new DiamondStatisticsProvider(_http, Path.Combine(_directory, "cache"));
                 var progress = new Progress<string>(message => CloudSyncStatus.Text = "Publicación diaria · " + message);
-                var (dataset, cached) = await provider.LoadAsync(catalog, "7-days", _closed.Token, progress, forceRefresh: true);
+                var (dataset, cached) = await Task.Run(() => provider.LoadAsync(catalog, "7-days", _closed.Token, progress, forceRefresh: true), _closed.Token);
                 using (dataset)
                 {
                     if (!_firebase.CanPublishDataset || _firebase.UserId != user) return;
                     if (cached) throw new IOException("La descarga actual falló. Se conserva la publicación anterior y se reintentará.");
-                    var json = dataset.Root.GetRawText();
-                    using var parsed = System.Text.Json.JsonDocument.Parse(json);
-                    var date = DateTimeOffset.Parse(parsed.RootElement.GetProperty("date").GetString()!, System.Globalization.CultureInfo.InvariantCulture);
+                    var date = DateTimeOffset.Parse(dataset.Root.GetProperty("date").GetString()!, System.Globalization.CultureInfo.InvariantCulture);
                     if (DateTimeOffset.UtcNow - date >= TimeSpan.FromHours(24))
                         throw new IOException("El dataset de 7 días está desactualizado. Se reintentará al recuperar la conexión.");
+                    var json = await Task.Run(() => dataset.Root.GetRawText(), _closed.Token);
+                    if (!_firebase.CanPublishDataset || _firebase.UserId != user) return;
                     await _firebase.PublishDatasetAsync(json, previous, _closed.Token);
                     CloudSyncStatus.Text = "Dataset Diamante+ de 7 días publicado en Firestore.";
                 }

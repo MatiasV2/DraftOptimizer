@@ -19,6 +19,18 @@ public sealed class ChampionListItem : INotifyPropertyChanged
     public string PortraitUrl => $"https://ddragon.leagueoflegends.com/cdn/{_portraitPatch}/img/champion/{Champion.Key}.png";
     public void SetPortraitPatch(string patch) { if (_portraitPatch == patch) return; _portraitPatch = patch; Changed(nameof(PortraitUrl)); }
     public string ConfidenceRank => _confidencePlacement is { } confidence ? $"#{confidence.Rank}" : "—";
+    private static string MatchupCounts(Suggestion pick) =>
+        $"🤝 sinergia {pick.FavorableSynergies}/4 · 🎯 counter {pick.FavorableCounters}/5";
+    public string CompactSummary
+    {
+        get
+        {
+            var confidence = _confidencePlacement is { } placement ? $"Confianza {placement.Score:F1} · {ConfidenceRank}" : "Sin datos de confianza";
+            return Recommendation is { IsAram: false } pick
+                ? $"{confidence} · {MatchupCounts(pick)}"
+                : confidence;
+        }
+    }
     public string ConfidenceTooltip => _confidencePlacement is { } confidence
         ? $"{(Recommendation?.UsesDirectMatchup == true ? "Confianza del match directo" : Recommendation?.HasDraftConfidence == true ? "Confianza del draft" : "Confianza global")} · {confidence.Score:F1} · puesto {confidence.Rank} de {confidence.Total}"
         : "Sin datos de confianza";
@@ -41,6 +53,7 @@ public sealed class ChampionListItem : INotifyPropertyChanged
         if (_confidencePlacement == confidence) return;
         _confidencePlacement = confidence;
         Changed(nameof(ConfidenceRank));
+        Changed(nameof(CompactSummary));
         Changed(nameof(ConfidenceTooltip));
         Changed(nameof(ConfidenceColor));
     }
@@ -53,13 +66,13 @@ public sealed class ChampionListItem : INotifyPropertyChanged
     public string FavoriteStar => IsFavorite ? "★" : "☆";
     public string FavoriteAction => $"{(IsFavorite ? "Quitar" : "Añadir")} {Champion.Name} {(IsFavorite ? "de" : "a")} favoritos de {Role}";
     public string Label => !Available ? "No disponible en el draft actual" : Recommendation is { UsesGlobalConfidence: true, IsAram: true } aram
-        ? $"WR ARAM {aram.BaseWinrate:P1} · {aram.Games:N0} partidas · confianza {aram.Score:F1}\nLolalytics Emerald+ · rango {aram.ConfidenceInterval.Lower:P1}–{aram.ConfidenceInterval.Upper:P1}"
+        ? $"WR ARAM {aram.BaseWinrate:P1} · {aram.Games:N0} partidas · confianza {aram.Score:F1}\nLolalytics Emerald+"
         : Recommendation is { UsesGlobalConfidence: true } global
-        ? $"WR del rol {global.BaseWinrate:P1} · {global.Games:N0} partidas del rol · confianza global {global.Score:F1}\n{Role} · rango {global.ConfidenceInterval.Lower:P1}–{global.ConfidenceInterval.Upper:P1}"
+        ? $"WR {global.BaseWinrate:P1} · {global.Games:N0} partidas · confianza {global.Score:F1}\n{Role} · {MatchupCounts(global)}"
         : Recommendation is { UsesDirectMatchup: true } direct
-        ? $"WR match directo {direct.DraftWinrate:P1} · confianza {direct.Score:F1}\nRango {direct.ConfidenceInterval.Lower:P1}–{direct.ConfidenceInterval.Upper:P1} · {direct.ContextSamples} cruces y sinergias · WR base {direct.BaseWinrate:P1}"
+        ? $"WR match directo {direct.DraftWinrate:P1} · confianza {direct.Score:F1}\n{Role} · {MatchupCounts(direct)}"
         : Recommendation is { } stats
-        ? $"WR draft {(stats.DraftWinrate.HasValue ? stats.DraftWinrate.Value.ToString("P1") : "—")} · confianza {(stats.HasDraftConfidence ? stats.Score.ToString("F1") : "—")}\nRango del draft {(stats.HasDraftConfidence ? $"{stats.ConfidenceInterval.Lower:P1}–{stats.ConfidenceInterval.Upper:P1}" : "sin draft/contexto")} · {stats.ContextSamples} pares · WR base {stats.BaseWinrate:P1}"
+        ? $"WR draft {(stats.DraftWinrate.HasValue ? stats.DraftWinrate.Value.ToString("P1") : "—")} · confianza {(stats.HasDraftConfidence ? stats.Score.ToString("F1") : "—")}\n{Role} · {MatchupCounts(stats)}"
         : "Sin estadísticas suficientes para calcular confianza";
     public event PropertyChangedEventHandler? PropertyChanged;
     private void Changed([CallerMemberName] string? name = null) => PropertyChanged?.Invoke(this, new(name));
@@ -67,12 +80,12 @@ public sealed class ChampionListItem : INotifyPropertyChanged
     {
         bool actionChanged = false;
         if (_champion != champion) { _champion = champion; Changed(nameof(Champion)); Changed(nameof(PortraitUrl)); actionChanged = true; }
-        if (_role != role) { _role = role; Changed(nameof(Role)); actionChanged = true; }
+        bool labelChanged = _role != role;
+        if (labelChanged) { _role = role; Changed(nameof(Role)); actionChanged = true; }
         if (_favorite != favorite) { _favorite = favorite; Changed(nameof(IsFavorite)); Changed(nameof(FavoriteStar)); actionChanged = true; }
         if (actionChanged) Changed(nameof(FavoriteAction));
-        bool labelChanged = false;
         if (_available != available) { _available = available; Changed(nameof(Available)); labelChanged = true; }
-        if (!EqualityComparer<Suggestion?>.Default.Equals(_recommendation, recommendation)) { _recommendation = recommendation; Changed(nameof(Recommendation)); Changed(nameof(ConfidenceTooltip)); labelChanged = true; }
+        if (!EqualityComparer<Suggestion?>.Default.Equals(_recommendation, recommendation)) { _recommendation = recommendation; Changed(nameof(Recommendation)); Changed(nameof(ConfidenceTooltip)); Changed(nameof(CompactSummary)); labelChanged = true; }
         if (labelChanged) Changed(nameof(Label));
         if (_canChange != canChange) { _canChange = canChange; Changed(nameof(CanChangeFavorites)); }
     }

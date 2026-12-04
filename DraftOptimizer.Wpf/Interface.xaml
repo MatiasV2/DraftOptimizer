@@ -186,7 +186,7 @@
       </Setter.Value>
     </Setter>
   </Style>
-  <Style x:Key="ProfileListItem" TargetType="ListBoxItem">
+  <Style x:Key="ProfileListItem" TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}">
     <Setter Property="HorizontalContentAlignment" Value="Stretch" />
     <Setter Property="Padding" Value="9,6" />
     <Setter Property="Template">

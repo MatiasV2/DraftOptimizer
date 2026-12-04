@@ -1,0 +1,11 @@
+<Window x:Class="DraftOptimizer.DatasetUpdateWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Actualización de datos" Width="430" SizeToContent="Height"
+        WindowStartupLocation="CenterOwner" ResizeMode="CanMinimize"
+        Background="#101923" Foreground="#EDF2FA">
+  <StackPanel Margin="20">
+    <TextBlock Text="{Binding Text}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+    <ProgressBar x:Name="Progress" IsIndeterminate="True" Height="5" Margin="0,14,0,0" />
+  </StackPanel>
+</Window>

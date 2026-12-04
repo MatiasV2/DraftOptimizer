@@ -250,7 +250,14 @@ public sealed class Dataset : IDisposable
             WinrateInterval? initial = global || (directMatchup && analysis == null) ? WinrateConfidence.Wilson(wins, games) : null;
             double score = initial.HasValue ? initial.Value.Lower * 100 : analysis?.HasConfidence == true ? analysis.ConfidenceLower * 100 : 0;
             int pairs = analysis == null ? 0 : analysis.MatchupPairs + analysis.SynergyPairs;
-            result.Add(new(c, wr, games, score, pairs) { DraftAnalysis = analysis, GlobalConfidenceInterval = initial, UsesDirectMatchup = directMatchup && analysis != null });
+            result.Add(new(c, wr, games, score, pairs)
+            {
+                DraftAnalysis = analysis,
+                GlobalConfidenceInterval = initial,
+                UsesDirectMatchup = directMatchup && analysis != null,
+                FavorableSynergies = composition?.Allies.Picks.Count(p => analyzer?.HasPairAdvantage(c.Id, role, p.Value, p.Key, false) == true) ?? 0,
+                FavorableCounters = composition?.Enemies.Picks.Count(p => analyzer?.HasPairAdvantage(c.Id, role, p.Value, p.Key, true) == true) ?? 0
+            });
         }
         _suggestionCache = result.OrderByDescending(x => x.Score).ThenByDescending(x => x.Games).ThenBy(x => x.Champion.Id).ToList();
         _suggestionCacheKey = cacheKey; _suggestionCacheContext = context;

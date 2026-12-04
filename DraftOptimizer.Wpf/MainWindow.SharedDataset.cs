@@ -10,16 +10,12 @@ public sealed partial class MainWindow
 {
     private readonly DispatcherTimer _sharedDatasetTimer = new() { Interval = TimeSpan.FromMinutes(5) };
     private string? _sharedDatasetVersion;
-    private bool _sharedDatasetPolling;
 
     private void InitializeSharedDatasetReader()
     {
         _sharedDatasetTimer.Tick += async (_, _) =>
         {
-            if (_firebase.CanPublishDataset || _busy || _loadingData || _sharedDatasetPolling) return;
-            try { await ApplySharedDatasetAsync(); }
-            catch (OperationCanceledException) { }
-            catch (Exception ex) { ErrorLog.Write("MainWindow.SharedDataset", ex); DataText.Text = "Dataset compartido pendiente · " + ex.Message; }
+            if (!_firebase.CanPublishDataset && !_busy) await LoadDataAsync();
         };
         Closed += (_, _) => _sharedDatasetTimer.Stop();
         _sharedDatasetTimer.Start();
@@ -27,29 +23,29 @@ public sealed partial class MainWindow
 
     private async Task ApplySharedDatasetAsync()
     {
-        if (_sharedDatasetPolling) return;
-        _sharedDatasetPolling = true;
-        try
+        DataText.Text = "Consultando dataset compartido de Firestore…";
+        var shared = await Task.Run(() => _firebase.LoadSharedDatasetAsync(
+            Path.Combine(_directory, "cache", "shared-diamond-7-days.json"), _closed.Token), _closed.Token);
+        if (_firebase.CanPublishDataset || _closed.IsCancellationRequested) return;
+        if (shared.Version != _sharedDatasetVersion || _context == null)
         {
-            DataText.Text = "Consultando dataset compartido de Firestore…";
-            var shared = await _firebase.LoadSharedDatasetAsync(
-                Path.Combine(_directory, "cache", "shared-diamond-7-days.json"), _closed.Token);
-            if (_firebase.CanPublishDataset) return;
-            if (shared.Version != _sharedDatasetVersion || _context == null)
+            DataText.Text = "Preparando estadísticas compartidas…";
+            var (data, context) = await Task.Run(() => (new Dataset(shared.Payload), new Dataset(shared.Payload)), _closed.Token);
+            if (_firebase.CanPublishDataset || _closed.IsCancellationRequested)
             {
-                var data = new Dataset(shared.Payload);
-                var context = new Dataset(shared.Payload);
-                BindCatalog(data);
-                _context?.Dispose();
-                _context = context;
-                _sharedDatasetVersion = shared.Version;
-                _lastSuggestions = null;
-                RefreshSuggestions();
-                RefreshSimulation();
+                data.Dispose();
+                context.Dispose();
+                return;
             }
-            DataText.Text = $"Diamante+ · últimos 7 días · {_data?.Date} · {(shared.Cached ? "caché compartida" : "Firestore")}";
-            if (_profilesValid && _favoritesValid) Notice.Visibility = System.Windows.Visibility.Collapsed;
+            BindCatalog(data);
+            _context?.Dispose();
+            _context = context;
+            _sharedDatasetVersion = shared.Version;
+            _lastSuggestions = null;
+            RefreshSuggestions();
+            RefreshSimulation();
         }
-        finally { _sharedDatasetPolling = false; }
+        DataText.Text = $"Diamante+ · últimos 7 días · {_data?.Date} · {(shared.Cached ? "caché compartida" : "Firestore")}";
+        if (_profilesValid && _favoritesValid) Notice.Visibility = System.Windows.Visibility.Collapsed;
     }
 }

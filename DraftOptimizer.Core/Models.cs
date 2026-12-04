@@ -187,6 +187,8 @@ public sealed record Suggestion(Champion Champion, double BaseWinrate, int Games
     public double? DraftWinrate => DraftAnalysis?.Winrate;
     public bool HasDraftConfidence => DraftAnalysis?.HasConfidence == true;
     public bool UsesDirectMatchup { get; init; }
+    public int FavorableSynergies { get; init; }
+    public int FavorableCounters { get; init; }
     public bool HasConfidence => UsesGlobalConfidence || HasDraftConfidence;
     public WinrateInterval ConfidenceInterval => GlobalConfidenceInterval ?? (DraftAnalysis is { HasConfidence: true } analysis ? new(analysis.ConfidenceLower, analysis.ConfidenceUpper) : new(0, 1));
     public double ConfidenceScore => HasConfidence ? Score : 0;

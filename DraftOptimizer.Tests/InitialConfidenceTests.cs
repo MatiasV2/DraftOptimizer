@@ -39,7 +39,7 @@ static class InitialConfidenceTests
         check(row.ConfidenceRank == "#2" && row.ConfidenceColor == "#F27179", "El último retrato muestra un indicador rojo");
         row.SetConfidencePlacement(null);
         check(row.ConfidenceRank == "—" && row.ConfidenceColor == "#A6B5C9", "Sin datos de confianza el indicador es neutro");
-        check(row.Label.Contains("WR del rol") && row.Label.Contains("partidas del rol") && row.Label.Contains("confianza global"), "Fila identifica WR y partidas del rol seleccionado");
+        check(row.Label.Split('\n')[0] == $"WR {ahri.BaseWinrate:P1} · {ahri.Games:N0} partidas · confianza {ahri.Score:F1}", "La fila muestra WR, partidas y confianza con etiquetas cortas");
         empty.Actions[0][0].ChampionId = 103; empty.MyTeam[0].ChampionId = 103;
         check(data.Suggest(Role.Middle, empty, data, [103], false).Single().UsesGlobalConfidence, "La preselección local del primer turno no crea una composición ficticia");
         empty.TheirTeam.Add(new() { CellId = 5, ChampionId = 238, AssignedPosition = "top" });

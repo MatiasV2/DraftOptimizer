@@ -40,20 +40,19 @@ internal sealed partial class FirebaseCloudSync
     {
         if (!CanPublishDataset) throw new InvalidOperationException("Esta cuenta no puede publicar datasets.");
         if (previous != null && DateTimeOffset.UtcNow - previous.PublishedAt < TimeSpan.FromHours(24)) return;
-        using var parsed = JsonDocument.Parse(json);
-        if (parsed.RootElement.GetProperty("statisticsWindow").GetString() != "7-days" ||
-            parsed.RootElement.GetProperty("statisticsTier").GetString() != "diamond_plus")
-            throw new InvalidDataException("Se requiere un dataset Diamante+ de 7 días.");
-
         var uid = UserId;
         var version = Guid.NewGuid().ToString("N");
-        byte[] compressed;
-        using (var stream = new MemoryStream())
+        var compressed = await Task.Run(async () =>
         {
+            using var parsed = JsonDocument.Parse(json);
+            if (parsed.RootElement.GetProperty("statisticsWindow").GetString() != "7-days" ||
+                parsed.RootElement.GetProperty("statisticsTier").GetString() != "diamond_plus")
+                throw new InvalidDataException("Se requiere un dataset Diamante+ de 7 días.");
+            using var stream = new MemoryStream();
             using (var gzip = new GZipStream(stream, CompressionLevel.SmallestSize, true))
                 await gzip.WriteAsync(Encoding.UTF8.GetBytes(json), ct);
-            compressed = stream.ToArray();
-        }
+            return stream.ToArray();
+        }, ct);
         const int chunkBytes = 450000;
         int count = (compressed.Length + chunkBytes - 1) / chunkBytes;
         for (int index = 0; index < count; index++)

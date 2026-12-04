@@ -6,6 +6,10 @@
         <ResourceDictionary.MergedDictionaries>
           <ResourceDictionary Source="Interface.xaml" />
         </ResourceDictionary.MergedDictionaries>
+        <DataTemplate x:Key="PreparationMatchRow">
+          <TextBlock Text="{Binding Name}" Foreground="{Binding Color}" ToolTip="{Binding Champion}"
+                     TextWrapping="Wrap" Margin="0,1" />
+        </DataTemplate>
         <DataTemplate x:Key="VerticalMatchRow">
           <Border BorderBrush="#243448" BorderThickness="0,0,0,1" Padding="0,5">
             <DockPanel LastChildFill="True">
@@ -75,6 +79,24 @@
           <Setter Property="Margin" Value="0,2,6,2" />
           <Setter Property="MinHeight" Value="36" />
           <Setter Property="Padding" Value="12,7" />
+        </Style>
+        <!-- arrows-rotate, Font Awesome Free 7.3.1, Copyright 2026 Fonticons, Inc.
+             Adaptado a WPF. https://fontawesome.com/license/free (CC BY 4.0) -->
+        <Style x:Key="RetryExportButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+          <Setter Property="Width" Value="26" />
+          <Setter Property="MinHeight" Value="24" />
+          <Setter Property="Margin" Value="6,0,0,0" />
+          <Setter Property="Padding" Value="0" />
+          <Setter Property="AutomationProperties.Name" Value="{Binding ToolTip, RelativeSource={RelativeSource Self}}" />
+          <Setter Property="ContentTemplate">
+            <Setter.Value>
+              <DataTemplate>
+                <Path Width="13" Height="13" Stretch="Uniform" Fill="#A6DAD3"
+                      Data="M65.9 228.5c13.3-93 93.4-164.5 190.1-164.5 53 0 101 21.5 135.8 56.2 .2 .2 .4 .4 .6 .6l7.6 7.2-47.9 0c-17.7 0-32 14.3-32 32s14.3 32 32 32l128 0c17.7 0 32-14.3 32-32l0-128c0-17.7-14.3-32-32-32s-32 14.3-32 32l0 53.4-11.3-10.7C390.5 28.6 326.5 0 256 0 127 0 20.3 95.4 2.6 219.5 .1 237 12.2 253.2 29.7 255.7s33.7-9.7 36.2-27.1zm443.5 64c2.5-17.5-9.7-33.7-27.1-36.2s-33.7 9.7-36.2 27.1c-13.3 93-93.4 164.5-190.1 164.5-53 0-101-21.5-135.8-56.2-.2-.2-.4-.4-.6-.6l-7.6-7.2 47.9 0c17.7 0 32-14.3 32-32s-14.3-32-32-32L32 320c-8.5 0-16.7 3.4-22.7 9.5S-.1 343.7 0 352.3l1 127c.1 17.7 14.6 31.9 32.3 31.7S65.2 496.4 65 478.7l-.4-51.5 10.7 10.1c46.3 46.1 110.2 74.7 180.7 74.7 129 0 235.7-95.4 253.4-219.5z" />
+              </DataTemplate>
+            </Setter.Value>
+          </Setter>
+          <Setter Property="Content" Value="Reintentar" />
         </Style>
         <Style TargetType="ComboBox" BasedOn="{StaticResource {x:Type ComboBox}}">
           <Setter Property="MinHeight" Value="28" />
@@ -166,7 +188,7 @@
                     <ItemsPanelTemplate><UniformGrid Rows="1" Columns="5" /></ItemsPanelTemplate>
                   </ListBox.ItemsPanel>
                   <ListBox.ItemContainerStyle>
-                    <Style TargetType="ListBoxItem">
+                    <Style TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}">
                       <Setter Property="ToolTip" Value="{Binding}" />
                       <Setter Property="AutomationProperties.Name" Value="{Binding}" />
                       <Setter Property="Foreground" Value="#A6B5C9" />
@@ -281,6 +303,20 @@
                 <TextBlock x:Name="PreviewTitle" Text="Selecciona un campeón" FontSize="21" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,5,0,0" />
                 <TextBlock x:Name="PreviewState" Text="Al confirmar se aplicará tu perfil o la recomendación de Lolalytics." FontSize="12" TextWrapping="Wrap" Margin="0,5,0,0" />
                 <TextBlock x:Name="PreviewSource" FontSize="11" Foreground="#A6B5C9" TextWrapping="Wrap" Margin="0,5,0,0" />
+                <Grid x:Name="PreparationTeams" Visibility="Collapsed" Margin="0,8,0,2">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition />
+                    <ColumnDefinition />
+                  </Grid.ColumnDefinitions>
+                  <StackPanel Margin="0,0,6,0">
+                    <TextBlock Text="Aliados" FontWeight="SemiBold" Margin="0,0,0,2" />
+                    <ItemsControl x:Name="PreparationAllies" ItemTemplate="{StaticResource PreparationMatchRow}" />
+                  </StackPanel>
+                  <StackPanel Grid.Column="1" Margin="6,0,0,0">
+                    <TextBlock Text="Enemigos" FontWeight="SemiBold" Margin="0,0,0,2" />
+                    <ItemsControl x:Name="PreparationEnemies" ItemTemplate="{StaticResource PreparationMatchRow}" />
+                  </StackPanel>
+                </Grid>
                 <Border Height="1" Background="#29384B" Margin="0,5,0,0" />
                 <TextBlock Text="Elige runas y build" FontSize="15" FontWeight="SemiBold" Margin="0,5,0,0" />
                 <TextBlock x:Name="BuildOptionsStatus" Text="Selecciona un campeón para comparar opciones." FontSize="12" Foreground="#A6B5C9" TextWrapping="Wrap" Margin="0,5,0,0" />
@@ -762,7 +798,7 @@
         <TextBlock x:Name="DataText" Text="Cargando catálogo…" Foreground="#899BB2" FontSize="11" TextTrimming="CharacterEllipsis" />
         <Button Style="{StaticResource AboutLink}" Content="Acerca de · proyecto independiente de Riot Games" Click="AboutClick" FontSize="11" Margin="0" HorizontalAlignment="Left" />
       </StackPanel>
-      <Button Grid.Column="1" Content="Actualizar datos" Click="RefreshClick" VerticalAlignment="Center" />
+      <Button x:Name="DatasetUpdateButton" Grid.Column="1" Content="Actualizar datos" Click="RefreshClick" VerticalAlignment="Center" />
     </Grid>
     </Grid>
     <DockPanel x:Name="VerticalView" Visibility="Collapsed">
@@ -770,20 +806,38 @@
         <Button DockPanel.Dock="Right" Content="Vista completa" Click="ToggleVerticalView" />
         <TextBlock Text="DraftOptimizer" VerticalAlignment="Center" FontSize="18" FontWeight="Bold" />
       </DockPanel>
+      <CheckBox DockPanel.Dock="Top" Content="Match directo" Margin="0,0,0,10"
+                ToolTip="{Binding ToolTip, ElementName=DirectMatchupCheck}"
+                IsEnabled="{Binding IsEnabled, ElementName=DirectMatchupCheck}">
+        <CheckBox.Style>
+          <Style TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}">
+            <Setter Property="IsChecked" Value="{Binding IsChecked, ElementName=DirectMatchupCheck, Mode=TwoWay}" />
+            <Style.Triggers>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="IsChecked" Value="False" />
+              </Trigger>
+            </Style.Triggers>
+          </Style>
+        </CheckBox.Style>
+      </CheckBox>
       <Grid>
-        <DockPanel x:Name="VerticalPicker">
+        <Grid.RowDefinitions>
+          <RowDefinition />
+          <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <DockPanel x:Name="VerticalPicker" Grid.RowSpan="2">
           <TextBlock DockPanel.Dock="Top" Text="Campeones recomendados" FontSize="20" FontWeight="SemiBold" Margin="0,0,0,10" />
           <TextBlock x:Name="VerticalEmpty" DockPanel.Dock="Top" Text="Sin recomendaciones disponibles." Foreground="#A6B5C9" />
-          <ListBox x:Name="VerticalList" SelectionChanged="VerticalChampionChosen" Background="#121C2A" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="Campeones recomendados">
+          <ListBox x:Name="VerticalList" ItemContainerStyle="{StaticResource {x:Type ListBoxItem}}" SelectionChanged="VerticalChampionChosen" Background="#121C2A" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="Campeones recomendados">
             <ListBox.ItemTemplate>
               <DataTemplate>
-                <StackPanel Orientation="Horizontal" Margin="4">
-                  <local:PortraitImage Url="{Binding PortraitUrl}" Width="36" Height="36" />
+                <DockPanel Margin="4">
+                  <local:PortraitImage DockPanel.Dock="Left" Url="{Binding PortraitUrl}" Width="36" Height="36" />
                   <StackPanel Margin="10,0,0,0" VerticalAlignment="Center">
-                    <TextBlock Text="{Binding Champion.Name}" Foreground="#EDF2FA" FontWeight="SemiBold" />
-                    <TextBlock Text="{Binding ConfidenceTooltip}" Foreground="{Binding ConfidenceColor}" FontSize="11" TextWrapping="Wrap" />
+                    <TextBlock Foreground="#EDF2FA" FontWeight="SemiBold"><Run Text="{Binding Champion.Name, Mode=OneWay}" /> <Run Text="{Binding FavoriteStar, Mode=OneWay}" Foreground="#FFD166" /></TextBlock>
+                    <TextBlock Text="{Binding CompactSummary}" Foreground="{Binding ConfidenceColor}" FontSize="11" TextWrapping="Wrap" />
                   </StackPanel>
-                </StackPanel>
+                </DockPanel>
               </DataTemplate>
             </ListBox.ItemTemplate>
           </ListBox>
@@ -791,15 +845,29 @@
         <ScrollViewer x:Name="VerticalDetail" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
           <StackPanel>
             <Button Content="‹  Recomendados" HorizontalAlignment="Left" Click="BackToVerticalList" />
-            <TextBlock x:Name="VerticalChampion" FontSize="24" FontWeight="Bold" Margin="0,10,0,4" />
+            <TextBlock Margin="0,10,0,4" FontSize="24" FontWeight="Bold" TextWrapping="Wrap"><Run x:Name="VerticalChampion" /> <Run x:Name="VerticalFavorite" Foreground="#FFD166" /> <Run x:Name="VerticalRole" /></TextBlock>
             <TextBlock Text="Runas" FontWeight="SemiBold" Margin="0,8,0,4" />
-            <ContentControl x:Name="VerticalRunes" />
+            <ContentControl x:Name="VerticalRunes" HorizontalAlignment="Left" />
+            <TextBlock Text="Hechizos de invocador" FontWeight="SemiBold" Margin="0,8,0,4" />
+            <WrapPanel x:Name="VerticalSpells" />
             <Border Background="#152331" CornerRadius="8" Padding="12" Margin="0,12">
               <StackPanel>
                 <TextBlock Text="Exportación a League" FontWeight="SemiBold" Margin="0,0,0,5" />
-                <TextBlock x:Name="RuneReceipt" />
-                <TextBlock x:Name="ItemReceipt" />
-                <TextBlock x:Name="SpellReceipt" />
+                <DockPanel>
+                  <Button x:Name="RetryRune" DockPanel.Dock="Right" Style="{StaticResource RetryExportButton}"
+                          ToolTip="Reintentar exportación de runas" Click="RetryExportClick" />
+                  <TextBlock x:Name="RuneReceipt" VerticalAlignment="Center" />
+                </DockPanel>
+                <DockPanel>
+                  <Button x:Name="RetryItem" DockPanel.Dock="Right" Style="{StaticResource RetryExportButton}"
+                          ToolTip="Reintentar exportación de build" Click="RetryExportClick" />
+                  <TextBlock x:Name="ItemReceipt" VerticalAlignment="Center" />
+                </DockPanel>
+                <DockPanel>
+                  <Button x:Name="RetrySpell" DockPanel.Dock="Right" Style="{StaticResource RetryExportButton}"
+                          ToolTip="Reintentar exportación de hechizos" Click="RetryExportClick" />
+                  <TextBlock x:Name="SpellReceipt" VerticalAlignment="Center" />
+                </DockPanel>
               </StackPanel>
             </Border>
             <TextBlock Text="Aliados" FontWeight="SemiBold" Margin="0,0,0,4" />
@@ -808,6 +876,9 @@
             <ItemsControl x:Name="VerticalEnemies" ItemTemplate="{StaticResource VerticalMatchRow}" />
           </StackPanel>
         </ScrollViewer>
+        <Button Grid.Row="1" Content="Confirmar selección" Click="LockClick" Margin="0,8,0,0"
+                Visibility="{Binding Visibility, ElementName=VerticalDetail}"
+                IsEnabled="{Binding IsEnabled, ElementName=LockButton}" />
       </Grid>
     </DockPanel>
   </Grid>

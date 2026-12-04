@@ -473,12 +473,14 @@ public sealed partial class MainWindow : Window
         try { await action(); if (showSuccess) Show(success, "", InfoBarSeverity.Success); }
         catch (OperationCanceledException) when (_closed.IsCancellationRequested) { }
         catch (Exception ex) { ErrorLog.Write("MainWindow.xaml", ex); Show("No se pudo completar", ex.Message, InfoBarSeverity.Error); if (alertOnFailure) ShowBuildAlert(ex.Message); }
-        finally { _busy = false; }
+        finally { _busy = false; UpdateVerticalReceipts(); }
     }
     private void BindCatalog(Dataset data)
     {
         _loadout.Reset();
             BuildProfile? current = null;
+            var selectedChampionId = SelectedChampion?.Id;
+            var banChampionId = (BanChampionBox.SelectedItem as Champion)?.Id;
             if (_data != null) { try { current = ReadProfile(); } catch { } }
             var old = _data; _data = data;
             _item = null;
@@ -486,11 +488,13 @@ public sealed partial class MainWindow : Window
             RefreshItemMatches();
             _initializing = true;
             ChampionBox.ItemsSource = data.Champions; ProfileChampionBox.ItemsSource = data.Champions;
+            ChampionBox.SelectedItem = data.Champions.FirstOrDefault(c => c.Id == selectedChampionId);
             BanChampionBox.ItemsSource = data.Champions; RefreshBanPriorities();
+            BanChampionBox.SelectedItem = data.Champions.FirstOrDefault(c => c.Id == banChampionId);
             PrimaryBox.ItemsSource = data.Choices("runePathData"); SecondaryBox.ItemsSource = data.Choices("runePathData");
             F0.ItemsSource = data.Shards(0); F1.ItemsSource = data.Shards(1); F2.ItemsSource = data.Shards(2);
             _initializing = false;
-            if (current != null) LoadProfile(current);
+            if (current != null) LoadProfile(current, selectForDraft: false);
             else if (_profiles.Count > 0) ProfilesBox.SelectedItem = _profiles.OrderByDescending(p => p.UpdatedAt).First();
             else NewProfile();
             UpdateDraftBuildOptionsForSelection();
@@ -500,20 +504,31 @@ public sealed partial class MainWindow : Window
     }
     private async Task LoadDataAsync()
     {
-        if (_loadingData) return;
+        if (_loadingData || _closed.IsCancellationRequested) return;
         _loadingData = true;
-        _loadout.Reset();
+        SetDatasetUpdateRunning(true);
         try
         {
+            if (_data != null && !_firebase.CanPublishDataset)
+            {
+                await ApplySharedDatasetAsync();
+                return;
+            }
+            DataText.Text = "Cargando catálogo de campeones…";
             var provider = new DatasetProvider(_http, Path.Combine(_directory, "cache"));
-            var (catalog, _) = await provider.LoadAsync("current-patch", _closed.Token);
+            var (catalog, _) = await Task.Run(() => provider.LoadAsync("current-patch", _closed.Token), _closed.Token);
             using var catalogLease = catalog;
             if (_data == null)
             {
-                var basic = System.Text.Json.Nodes.JsonNode.Parse(catalog.Root.GetRawText())!;
-                foreach (var champion in basic["championData"]!.AsObject())
-                    champion.Value!["statsByRole"] = new System.Text.Json.Nodes.JsonObject();
-                BindCatalog(new Dataset(basic.ToJsonString()));
+                var basicCatalog = await Task.Run(() =>
+                {
+                    var basic = System.Text.Json.Nodes.JsonNode.Parse(catalog.Root.GetRawText())!;
+                    foreach (var champion in basic["championData"]!.AsObject())
+                        champion.Value!["statsByRole"] = new System.Text.Json.Nodes.JsonObject();
+                    return new Dataset(basic.ToJsonString());
+                }, _closed.Token);
+                if (_closed.IsCancellationRequested) { basicCatalog.Dispose(); return; }
+                BindCatalog(basicCatalog);
                 await PollAsync();
                 DataText.Text = "Catálogo disponible · descargando estadísticas Diamante+…";
             }
@@ -525,24 +540,31 @@ public sealed partial class MainWindow : Window
             _sharedDatasetVersion = null;
             var statistics = new DiamondStatisticsProvider(_http, Path.Combine(_directory, "cache"));
             var progress = new Progress<string>(message => DataText.Text = message);
-            var (data, cached) = await statistics.LoadAsync(catalog, "7-days", _closed.Token, progress);
+            DataText.Text = "Cargando estadísticas de los últimos 7 días…";
+            var (data, cached) = await Task.Run(() => statistics.LoadAsync(catalog, "7-days", _closed.Token, progress), _closed.Token);
+            if (_closed.IsCancellationRequested) { data.Dispose(); return; }
+            if (!_firebase.CanPublishDataset) { data.Dispose(); await ApplySharedDatasetAsync(); return; }
             BindCatalog(data);
-            DataText.Text = $"Estadísticas de los últimos 7 días · catálogo {data.Patch} · {data.Date} · {(cached ? "CACHÉ LOCAL" : "datos en línea")} · Lolalytics Diamante+";
+            var summary = $"Estadísticas de los últimos 7 días · catálogo {data.Patch} · {data.Date} · {(cached ? "CACHÉ LOCAL" : "datos en línea")} · Lolalytics Diamante+";
             Show("Catálogo disponible", cached ? "Usando datos guardados; revisa la fecha antes de importar." : "Cargando estadísticas de enfrentamientos y sinergias…");
             RefreshSuggestions();
             try
             {
-                var (context, contextCached) = await statistics.LoadAsync(catalog, "30-days", _closed.Token, progress);
+                DataText.Text = "Cargando estadísticas de enfrentamientos y sinergias de los últimos 30 días…";
+                var (context, contextCached) = await Task.Run(() => statistics.LoadAsync(catalog, "30-days", _closed.Token, progress), _closed.Token);
+                if (_closed.IsCancellationRequested) { context.Dispose(); return; }
+                if (!_firebase.CanPublishDataset) { context.Dispose(); await ApplySharedDatasetAsync(); return; }
                 _context?.Dispose(); _context = context;
-                DataText.Text += $" · contexto 30 días {context.Date}{(contextCached ? " (caché)" : "")}";
+                DataText.Text = summary + $" · contexto 30 días {context.Date}{(contextCached ? " (caché)" : "")}";
                 RefreshSuggestions(); RefreshSimulation();
                 if (_profilesValid && _favoritesValid) Notice.Visibility = Visibility.Collapsed;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
-            { Show("Catálogo disponible sin contexto", "El orden usa solo estadísticas base. " + ex.Message, InfoBarSeverity.Warning); }
+            { DataText.Text = summary + " · No se pudo actualizar el contexto: " + ex.Message; Show("Contexto pendiente", ex.Message, InfoBarSeverity.Warning); }
         }
-        catch (Exception ex) { ErrorLog.Write("MainWindow.xaml", ex); Show(_data == null ? "No se pudo cargar el catálogo" : "Estadísticas Diamante+ pendientes", ex.Message, InfoBarSeverity.Error); }
-        finally { _initializing = false; _loadingData = false; }
+        catch (OperationCanceledException) when (_closed.IsCancellationRequested) { }
+        catch (Exception ex) { ErrorLog.Write("MainWindow.xaml", ex); DataText.Text = "No se pudo actualizar el dataset: " + ex.Message; Show(_data == null ? "No se pudo cargar el catálogo" : "Estadísticas Diamante+ pendientes", ex.Message, InfoBarSeverity.Error); }
+        finally { _loadingData = false; SetDatasetUpdateRunning(false); }
     }
     private async Task PollAsync(bool allowWhileBusy = false)
     {
@@ -689,7 +711,7 @@ public sealed partial class MainWindow : Window
                     .OrderByDescending(c => c.IsFavorite).ThenByDescending(c => c.Recommendation?.Score ?? double.MinValue).ThenByDescending(c => c.Recommendation?.Games ?? 0).ThenBy(c => c.Champion.Name).ToList();
                 IncrementalCollection.Synchronize(_championRows, rowsAram);
                 UpdateVerticalList();
-                UpdateVerticalDetail();
+                UpdateChampionDetails();
                 return;
             }
             bool includeLocal = snapshot?.CurrentPick == null;
@@ -710,7 +732,7 @@ public sealed partial class MainWindow : Window
                 .OrderByDescending(c => c.IsFavorite).ThenByDescending(c => c.Recommendation?.Score ?? double.MinValue).ThenByDescending(c => c.Recommendation?.Games ?? 0).ThenBy(c => c.Champion.Name).ToList();
             IncrementalCollection.Synchronize(_championRows, rows);
             UpdateVerticalList();
-            UpdateVerticalDetail();
+            UpdateChampionDetails();
             if (_selectFirstSuggestion)
             {
                 _selectFirstSuggestion = false;
@@ -750,6 +772,7 @@ public sealed partial class MainWindow : Window
     private void SetLoadoutStatus(string text)
     {
         LoadoutStatus.Text = text; ChampionLoadoutSummary.Text = text; UpdateLoadoutPreview();
+        UpdateVerticalReceipts();
         if (_loadout.Error != null && _notifiedLoadoutFailure != _loadout.FailureId)
         {
             _notifiedLoadoutFailure = _loadout.FailureId;
@@ -913,7 +936,7 @@ public sealed partial class MainWindow : Window
         }
         finally { _loadingProfile = false; }
     }
-    private void LoadProfile(BuildProfile p)
+    private void LoadProfile(BuildProfile p, bool selectForDraft = true)
     {
         _loadingProfile = true;
         try
@@ -922,7 +945,11 @@ public sealed partial class MainWindow : Window
             LoadSpellChoices(p);
             ProfileChampionBox.SelectedItem = _data?.Champions.FirstOrDefault(c => c.Id == p.ChampionId); ProfileRoleBox.SelectedItem = p.Role;
             ProfileName.Text = p.Name; SourceText.Text = StatisticsSourceLabel(p.Source) + " · " + p.Patch + " · " + p.UpdatedAt.ToLocalTime().ToString("g") + (p.Perks.Length == 0 ? " · Sin runas; puedes enviar los objetos directamente a League." : "");
-            ChampionBox.SelectedItem = _data?.Champions.FirstOrDefault(c => c.Id == p.ChampionId); RoleBox.SelectedItem = p.Role;
+            if (selectForDraft)
+            {
+                ChampionBox.SelectedItem = _data?.Champions.FirstOrDefault(c => c.Id == p.ChampionId);
+                RoleBox.SelectedItem = p.Role;
+            }
             Select(PrimaryBox, p.PrimaryStyleId); Select(SecondaryBox, p.SubStyleId); PrimaryChanged(PrimaryBox, null!); SecondaryChanged(SecondaryBox, null!);
             var boxes = new[] { P0, P1, P2, P3, S0, S1, F0, F1, F2 };
             for (int i = 0; i < boxes.Length; i++) { if (p.Perks.Length > i) Select(boxes[i], p.Perks[i]); else boxes[i].SelectedItem = null; }
@@ -1043,7 +1070,30 @@ public sealed partial class MainWindow : Window
     private void NewClick(object sender, RoutedEventArgs e) => NewProfile();
     private async void SaveClick(object sender, RoutedEventArgs e) => await RunAsync(SaveAsync, "Perfil guardado");
     private async void ConnectClick(object sender, RoutedEventArgs e) { _lastConnect = DateTime.MinValue; await PollAsync(); if (!_lcu.Connected) Show("League no detectado", "Abre League o usa Ruta de League para indicar su archivo lockfile.", InfoBarSeverity.Warning); }
-    private async void RefreshClick(object sender, RoutedEventArgs e) => await LoadDataAsync();
+    private async void RefreshClick(object sender, RoutedEventArgs e)
+    {
+        if (_datasetUpdateWindow == null)
+        {
+            _datasetUpdateWindow = new DatasetUpdateWindow { Owner = this, DataContext = DataText };
+            _datasetUpdateWindow.Closed += (_, _) => _datasetUpdateWindow = null;
+            _datasetUpdateWindow.Show();
+        }
+        else
+        {
+            if (_datasetUpdateWindow.WindowState == WindowState.Minimized) _datasetUpdateWindow.WindowState = WindowState.Normal;
+            _datasetUpdateWindow.Activate();
+        }
+        SetDatasetUpdateRunning(_loadingData);
+        await LoadDataAsync();
+    }
+
+    private DatasetUpdateWindow? _datasetUpdateWindow;
+    private void SetDatasetUpdateRunning(bool running)
+    {
+        DatasetUpdateButton.Content = running ? "Ver actualización" : "Actualizar datos";
+        if (_datasetUpdateWindow != null)
+            _datasetUpdateWindow.Progress.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
+    }
     private async void HoverClick(object sender, RoutedEventArgs e)
     {
         _autoDraft.PauseCurrentTurn(_draft);
@@ -1395,7 +1445,7 @@ public sealed partial class MainWindow : Window
     }
     private async Task AdvanceAutomationAsync()
     {
-        if (_data == null || !_favoritesValid || _busy || _loadingData) return;
+        if (_data == null || !_favoritesValid || _busy) return;
         var role = SelectedRole;
         var mine = _draft?.MyTeam.FirstOrDefault(p => p.CellId == _draft.LocalPlayerCellId);
         bool assigned = mine != null && Roles.TryParse(mine.AssignedPosition, out _);
@@ -1408,11 +1458,11 @@ public sealed partial class MainWindow : Window
             {
                 var snapshot = CaptureDraftSnapshot(out _);
                 var work = await DraftComputation.CalculateAsync(data, context, role, snapshot, _pickable?.ToHashSet(), false, false, _closed.Token);
-                if (!ReferenceEquals(data, _data) || !ReferenceEquals(context, _context) || _loadingData || _busy || _closed.IsCancellationRequested || (!assigned && role != SelectedRole)) return;
+                if (!ReferenceEquals(data, _data) || !ReferenceEquals(context, _context) || _busy || _closed.IsCancellationRequested || (!assigned && role != SelectedRole)) return;
                 recommendations = work.Suggestions;
             }
             await _autoDraft.TickAsync(data, context, _draft, _pickable, _favorites, role, DateTimeOffset.UtcNow,
-                request => _lcu.AutomaticPickAsync(request, () => !_closed.IsCancellationRequested && !_busy && !_loadingData && _favoritesValid &&
+                request => _lcu.AutomaticPickAsync(request, () => !_closed.IsCancellationRequested && !_busy && ReferenceEquals(data, _data) && ReferenceEquals(context, _context) && _favoritesValid &&
                     _favorites.AutoHoverEnabled && (_favorites.ForRole(request.Role).Count == 0 || _favorites.ForRole(request.Role).Contains(request.ChampionId)) && (!request.Complete || _favorites.AutoLockEnabled), _closed.Token), recommendations);
             if (!_closed.IsCancellationRequested) { AutomationText.Text = _autoDraft.Status; UpdateAutomationSummary(role); }
         }
@@ -1453,7 +1503,8 @@ public sealed partial class MainWindow : Window
                 async (prepared, target, ct) =>
                 {
                     _receipts.Clear();
-                    if (prepared.Spell1Id == 0) _receipts[ExportPart.Spells] = new(prepared, "Sin configurar");
+                    _receipts[ExportPart.Items] = new(prepared, "Pendiente", target);
+                    _receipts[ExportPart.Spells] = new(prepared, prepared.Spell1Id == 0 ? "Sin configurar" : "Pendiente", target);
                     await ExportPartAsync(prepared, ExportPart.Runes, ct, target);
                     ct.ThrowIfCancellationRequested();
                     await ExportPartAsync(prepared, ExportPart.Items, ct, target);

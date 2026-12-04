@@ -14,7 +14,7 @@ public sealed partial class MainWindow
     {
         if (PreviewTitle == null || _data == null || _initializing) return;
         var champion = SelectedChampion;
-        if (champion == null) return;
+        if (champion == null) { PreparationTeams.Visibility = Visibility.Collapsed; return; }
         var role = SelectedRole;
         bool Matches(BuildProfile? p) => p?.ChampionId == champion.Id && p.Role == role;
         var prepared = _loadout.Prepared;
@@ -28,7 +28,7 @@ public sealed partial class MainWindow
         var key = $"{champion.Id}|{role}|{state}|{profile?.Id}|{profile?.UpdatedAt}|{spells.D}|{spells.F}|{profile?.GetHashCode()}|{_data.Date}";
         if (_previewKey == key) return;
         _previewKey = key; _previewProfile = profile;
-        UpdateVerticalDetail();
+        UpdateChampionDetails();
         PreviewTitle.Text = champion.Name + " - " + role;
         PreviewState.Text = state;
         PreviewSource.Text = profile == null ? "Diamante+ · región Global · posición seleccionada" : StatisticsSourceLabel(profile.Source) + " · " + profile.Patch;
@@ -40,10 +40,7 @@ public sealed partial class MainWindow
         PreviewSkills.Visibility = profile?.SkillPriority.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         PreviewSkills.ToolTip = profile?.SkillPriority.Length > 0 ? "Maxeo · " + string.Join(" → ", profile.SkillPriority) : null;
         if (profile == null) return;
-        if (spells.D > 0)
-            PreviewSpells.Children.Add(PreviewIcon(_data.SummonerSpellChoice(spells.D), $"D · {_data.SummonerSpellName(spells.D)}"));
-        if (spells.F > 0)
-            PreviewSpells.Children.Add(PreviewIcon(_data.SummonerSpellChoice(spells.F), $"F · {_data.SummonerSpellName(spells.F)}"));
+        AddSpellIcons(PreviewSpells, spells, 35);
         if (profile.Perks.Length > 0)
         {
             var runes = _data.Choices("runeData").ToDictionary(rune => rune.Id);
@@ -79,6 +76,15 @@ public sealed partial class MainWindow
             }
             PreviewItems.Children.Add(icons);
         }
+    }
+
+    private void AddSpellIcons(Panel panel, (int D, int F) spells, double size)
+    {
+        if (_data == null) return;
+        if (spells.D > 0)
+            panel.Children.Add(PreviewIcon(_data.SummonerSpellChoice(spells.D), $"D · {_data.SummonerSpellName(spells.D)}", size));
+        if (spells.F > 0)
+            panel.Children.Add(PreviewIcon(_data.SummonerSpellChoice(spells.F), $"F · {_data.SummonerSpellName(spells.F)}", size));
     }
 
     private static Border PreviewIcon(Choice choice, string? tooltip = null, double size = 35)
