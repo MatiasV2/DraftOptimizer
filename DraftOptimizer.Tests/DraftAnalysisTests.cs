@@ -34,6 +34,11 @@ static class DraftAnalysisTests
         TeamComposition Team(params (Role Role, int Id)[] picks) => new(picks.ToDictionary(p => p.Role, p => p.Id), []);
         var analyzer = new DraftAnalyzer(data, data);
         check(analyzer.Analyze(Team(), Team()).Winrate == .5, "Draft vacío produce estimación neutral");
+        check(analyzer.HasPairAdvantage(103, Role.Middle, 99, Role.Support, false) == true &&
+            analyzer.HasPairAdvantage(103, Role.Middle, 1, Role.Middle, true) == true &&
+            analyzer.HasPairAdvantage(103, Role.Middle, 238, Role.Middle, true) == false &&
+            analyzer.HasPairAdvantage(103, Role.Middle, 99, Role.Support, true) == null,
+            "Las marcas individuales distinguen sinergia, counter a favor, cruce desfavorable y falta de evidencia");
         var favorable = analyzer.Analyze(Team((Role.Middle, 103)), Team((Role.Middle, 1)));
         check(Math.Abs(favorable.Winrate - .55) < 1e-12 && favorable.MatchupPairs == 1, "Cruce 60% con 1000 partidas y prior neutral reproduce 55% de DraftGap");
         var inverse = analyzer.Analyze(Team((Role.Middle, 1)), Team((Role.Middle, 103)));

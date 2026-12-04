@@ -147,6 +147,11 @@ public sealed class DraftAnalyzer(Dataset data, Dataset context)
             ConfidenceSources = evidence.Count + 1
         };
     }
+    public bool? HasPairAdvantage(int champion, Role role, int other, Role otherRole, bool matchup)
+    {
+        var pair = PairRating(champion, role, other, otherRole, matchup);
+        return pair.Evidence ? pair.Rating > 1e-10 : null;
+    }
     private double ContextRating(int id, Role role)
     {
         if (_contextRatings.TryGetValue((id, role), out var rating)) return rating;

@@ -6,6 +6,14 @@
         <ResourceDictionary.MergedDictionaries>
           <ResourceDictionary Source="Interface.xaml" />
         </ResourceDictionary.MergedDictionaries>
+        <DataTemplate x:Key="VerticalMatchRow">
+          <Border BorderBrush="#243448" BorderThickness="0,0,0,1" Padding="0,5">
+            <DockPanel LastChildFill="True">
+              <TextBlock DockPanel.Dock="Right" Text="{Binding Mark}" Foreground="{Binding Color}" Margin="8,0,0,0" />
+              <TextBlock Text="{Binding Champion}" TextWrapping="Wrap" />
+            </DockPanel>
+          </Border>
+        </DataTemplate>
         <DataTemplate x:Key="RuneChoiceTemplate">
           <Grid Width="28" Height="28" Background="Transparent" ToolTip="{Binding Name}" AutomationProperties.Name="{Binding Name}">
             <local:PortraitImage x:Name="ChoiceImage" Url="{Binding IconUrl}" />
@@ -82,6 +90,7 @@
         </Style>
       </ResourceDictionary>
     </Grid.Resources>
+    <Grid x:Name="FullView">
     <Grid.RowDefinitions>
       <RowDefinition Height="Auto" />
       <RowDefinition Height="Auto" />
@@ -109,6 +118,7 @@
           <Border Background="#0D2B29" CornerRadius="8" Padding="10,7" VerticalAlignment="Center">
             <TextBlock x:Name="ConnectionText" Text="Buscando League…" Foreground="#78E0C4" FontSize="12" VerticalAlignment="Center" />
           </Border>
+          <Button Content="Vista vertical" Click="ToggleVerticalView" />
           <Button Content="Conectar" Click="ConnectClick" />
           <Button Content="Ruta de League" Click="LockfileClick" />
         </StackPanel>
@@ -754,5 +764,51 @@
       </StackPanel>
       <Button Grid.Column="1" Content="Actualizar datos" Click="RefreshClick" VerticalAlignment="Center" />
     </Grid>
+    </Grid>
+    <DockPanel x:Name="VerticalView" Visibility="Collapsed">
+      <DockPanel DockPanel.Dock="Top" Margin="0,0,0,14">
+        <Button DockPanel.Dock="Right" Content="Vista completa" Click="ToggleVerticalView" />
+        <TextBlock Text="DraftOptimizer" VerticalAlignment="Center" FontSize="18" FontWeight="Bold" />
+      </DockPanel>
+      <Grid>
+        <DockPanel x:Name="VerticalPicker">
+          <TextBlock DockPanel.Dock="Top" Text="Campeones recomendados" FontSize="20" FontWeight="SemiBold" Margin="0,0,0,10" />
+          <TextBlock x:Name="VerticalEmpty" DockPanel.Dock="Top" Text="Sin recomendaciones disponibles." Foreground="#A6B5C9" />
+          <ListBox x:Name="VerticalList" SelectionChanged="VerticalChampionChosen" Background="#121C2A" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="Campeones recomendados">
+            <ListBox.ItemTemplate>
+              <DataTemplate>
+                <StackPanel Orientation="Horizontal" Margin="4">
+                  <local:PortraitImage Url="{Binding PortraitUrl}" Width="36" Height="36" />
+                  <StackPanel Margin="10,0,0,0" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding Champion.Name}" Foreground="#EDF2FA" FontWeight="SemiBold" />
+                    <TextBlock Text="{Binding ConfidenceTooltip}" Foreground="{Binding ConfidenceColor}" FontSize="11" TextWrapping="Wrap" />
+                  </StackPanel>
+                </StackPanel>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </DockPanel>
+        <ScrollViewer x:Name="VerticalDetail" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+          <StackPanel>
+            <Button Content="‹  Recomendados" HorizontalAlignment="Left" Click="BackToVerticalList" />
+            <TextBlock x:Name="VerticalChampion" FontSize="24" FontWeight="Bold" Margin="0,10,0,4" />
+            <TextBlock Text="Runas" FontWeight="SemiBold" Margin="0,8,0,4" />
+            <ContentControl x:Name="VerticalRunes" />
+            <Border Background="#152331" CornerRadius="8" Padding="12" Margin="0,12">
+              <StackPanel>
+                <TextBlock Text="Exportación a League" FontWeight="SemiBold" Margin="0,0,0,5" />
+                <TextBlock x:Name="RuneReceipt" />
+                <TextBlock x:Name="ItemReceipt" />
+                <TextBlock x:Name="SpellReceipt" />
+              </StackPanel>
+            </Border>
+            <TextBlock Text="Aliados" FontWeight="SemiBold" Margin="0,0,0,4" />
+            <ItemsControl x:Name="VerticalAllies" ItemTemplate="{StaticResource VerticalMatchRow}" />
+            <TextBlock Text="Enemigos" FontWeight="SemiBold" Margin="0,12,0,4" />
+            <ItemsControl x:Name="VerticalEnemies" ItemTemplate="{StaticResource VerticalMatchRow}" />
+          </StackPanel>
+        </ScrollViewer>
+      </Grid>
+    </DockPanel>
   </Grid>
 </Window>

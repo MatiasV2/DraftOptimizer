@@ -569,9 +569,11 @@ public sealed partial class MainWindow : Window
                     _pickable = null;
                     _previewKey = null;
                     _draftBuildOptionsKey = null;
+                    _receipts.Clear();
                     _leagueSummonerId = summonerId;
                 }
             }
+            if (_draft?.GameId != state.Draft?.GameId) _receipts.Clear();
             _draft = state.Draft;
             SetAramRoleMode(_draft?.IsAram == true);
             AdvanceLoadout(state);
@@ -609,7 +611,7 @@ public sealed partial class MainWindow : Window
         catch (Exception ex) when (!_closed.IsCancellationRequested)
         {
             ErrorLog.Write("Sondeo del cliente de League", ex);
-            _lcu.Disconnect(); _draft = null; _pickable = null; _followedChampion = 0; _leagueSummonerId = null;
+            _receipts.Clear(); _lcu.Disconnect(); _draft = null; _pickable = null; _followedChampion = 0; _leagueSummonerId = null;
             _timer.Interval = TimeSpan.FromSeconds(2);
             _autoDraft.PauseCurrentTurn();
             _loadout.Reset(); SetLoadoutStatus("Runas y objetos: cliente desconectado.");
@@ -630,7 +632,7 @@ public sealed partial class MainWindow : Window
         var data = _data; var context = _context; var role = SelectedRole;
         var snapshot = CaptureDraftSnapshot(out var draftKey);
         var pickable = _pickable?.ToHashSet();
-        var search = SearchBox.Text?.Trim() ?? "";
+        var search = VerticalView.Visibility == Visibility.Visible ? "" : SearchBox.Text?.Trim() ?? "";
         var directMatchup = DirectMatchupCheck.IsChecked == true && !_aramRoleMode;
         var favorites = _favorites.ForRole(role).ToHashSet();
         bool favoritesValid = _favoritesValid;
@@ -686,6 +688,8 @@ public sealed partial class MainWindow : Window
                     })
                     .OrderByDescending(c => c.IsFavorite).ThenByDescending(c => c.Recommendation?.Score ?? double.MinValue).ThenByDescending(c => c.Recommendation?.Games ?? 0).ThenBy(c => c.Champion.Name).ToList();
                 IncrementalCollection.Synchronize(_championRows, rowsAram);
+                UpdateVerticalList();
+                UpdateVerticalDetail();
                 return;
             }
             bool includeLocal = snapshot?.CurrentPick == null;
@@ -705,6 +709,8 @@ public sealed partial class MainWindow : Window
                 })
                 .OrderByDescending(c => c.IsFavorite).ThenByDescending(c => c.Recommendation?.Score ?? double.MinValue).ThenByDescending(c => c.Recommendation?.Games ?? 0).ThenBy(c => c.Champion.Name).ToList();
             IncrementalCollection.Synchronize(_championRows, rows);
+            UpdateVerticalList();
+            UpdateVerticalDetail();
             if (_selectFirstSuggestion)
             {
                 _selectFirstSuggestion = false;
@@ -1085,11 +1091,11 @@ public sealed partial class MainWindow : Window
     private async void ImportSummonerSpellsClick(object sender, RoutedEventArgs e) => await RunAsync(async () =>
     {
         var profile = ReadProfile();
-        await AutomaticRetry.RunAsync(token => _lcu.ImportSummonerSpellsAsync(profile, _data!, token, flashKey: _favorites.FlashKey), _closed.Token);
+        await ExportPartAsync(profile, ExportPart.Spells, _closed.Token);
     }, "Hechizos de invocador aplicados a League", alertOnFailure: true);
 
-    private async void ImportRunesClick(object sender, RoutedEventArgs e) => await RunAsync(async () => await AutomaticRetry.RunAsync(token => _lcu.ImportRunesAsync(ReadProfile(), _data!, token), _closed.Token), "Runas aplicadas a League", alertOnFailure: true);
-    private async void ImportItemsClick(object sender, RoutedEventArgs e) => await RunAsync(async () => { await SaveAsync(); await AutomaticRetry.RunAsync(token => _lcu.ImportItemsAsync(_editing!, _data!, token), _closed.Token); }, "Conjunto guardado en la carpeta del campeón en League", alertOnFailure: true);
+    private async void ImportRunesClick(object sender, RoutedEventArgs e) => await RunAsync(async () => await ExportPartAsync(ReadProfile(), ExportPart.Runes, _closed.Token), "Runas aplicadas a League", alertOnFailure: true);
+    private async void ImportItemsClick(object sender, RoutedEventArgs e) => await RunAsync(async () => { await SaveAsync(); await ExportPartAsync(_editing!, ExportPart.Items, _closed.Token); }, "Conjunto guardado en la carpeta del campeón en League", alertOnFailure: true);
     private async void LockfileClick(object sender, RoutedEventArgs e)
     {
         var box = new TextBox { Text = _lcu.LockfilePath ?? "", MinWidth = 420 };
@@ -1446,13 +1452,15 @@ public sealed partial class MainWindow : Window
                 },
                 async (prepared, target, ct) =>
                 {
-                    await AutomaticRetry.RunAsync(token => _lcu.ImportRunesAsync(prepared, _data!, token, target), ct);
+                    _receipts.Clear();
+                    if (prepared.Spell1Id == 0) _receipts[ExportPart.Spells] = new(prepared, "Sin configurar");
+                    await ExportPartAsync(prepared, ExportPart.Runes, ct, target);
                     ct.ThrowIfCancellationRequested();
-                    await AutomaticRetry.RunAsync(token => _lcu.ImportItemsAsync(prepared, _data!, token, target), ct);
+                    await ExportPartAsync(prepared, ExportPart.Items, ct, target);
                     if (prepared.Spell1Id != 0)
                     {
                         ct.ThrowIfCancellationRequested();
-                        await AutomaticRetry.RunAsync(token => _lcu.ImportSummonerSpellsAsync(prepared, _data!, token, target, flashKey: _favorites.FlashKey), ct);
+                        await ExportPartAsync(prepared, ExportPart.Spells, ct, target);
                     }
                 });
             SetLoadoutStatus(_loadout.Status);

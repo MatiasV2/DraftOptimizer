@@ -28,6 +28,7 @@ public sealed partial class MainWindow
         var key = $"{champion.Id}|{role}|{state}|{profile?.Id}|{profile?.UpdatedAt}|{spells.D}|{spells.F}|{profile?.GetHashCode()}|{_data.Date}";
         if (_previewKey == key) return;
         _previewKey = key; _previewProfile = profile;
+        UpdateVerticalDetail();
         PreviewTitle.Text = champion.Name + " - " + role;
         PreviewState.Text = state;
         PreviewSource.Text = profile == null ? "Diamante+ · región Global · posición seleccionada" : StatisticsSourceLabel(profile.Source) + " · " + profile.Patch;
