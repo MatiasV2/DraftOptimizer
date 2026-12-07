@@ -73,7 +73,8 @@ static class AutoDraftTests
         controller.PauseCurrentTurn(draft); await Tick();
         check(writes.Count == 0, "Botón manual pausa incluso antes de la primera acción automática");
         controller.Reset(); draft = Draft(); draft.Actions[0][0].IsInProgress = false; await Tick();
-        check(writes.Count == 0, "No actúa fuera del turno local");
+        check(writes.Count == 1 && !writes[0].Complete, "Preselecciona antes del turno local sin confirmar");
+        writes.Clear();
         controller.Reset(); draft = Draft();
         await controller.TickAsync(data, data, draft, [103, 238], settings, Role.Middle, now, _ => Task.FromResult(false));
         await Tick(); check(writes.Count == 0, "Validación final rechazada pausa el turno sin reintentos repetidos");

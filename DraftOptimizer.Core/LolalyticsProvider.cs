@@ -13,19 +13,37 @@ public sealed class LolalyticsProvider(HttpClient http)
         $"https://lolalytics.com/lol/{champion.Slug}/build/?lane={role.ToString().ToLowerInvariant()}&tier={DefaultTier}&region=all&patch={Uri.EscapeDataString(string.Join('.', patch.Split('.').Take(2)))}";
     public async Task<BuildProfile> GetAsync(Champion champion, Role role, string patch, CancellationToken ct = default)
     {
-        var html = await AutomaticRetry.RunAsync(token => http.GetStringAsync(PageUrl(champion, role, patch), token), ct).ConfigureAwait(false);
-        var profile = await Task.Run(() => ParsePage(html, champion.Id, role, patch, expectedTier: DefaultTier), ct).ConfigureAwait(false);
+        var options = await LoadBuildOptionsAsync(champion, role, patch, false, ct).ConfigureAwait(false);
+        var profile = options.Recommended.Profile;
         profile.Name = $"{champion.Name} - {role}";
         return profile;
     }
     public async Task<BuildRecommendationOptions> GetOptionsAsync(Champion champion, Role role, string patch, CancellationToken ct = default)
     {
-        var html = await AutomaticRetry.RunAsync(token => http.GetStringAsync(PageUrl(champion, role, patch), token), ct).ConfigureAwait(false);
-        var options = await Task.Run(() => ParsePageOptions(html, champion.Id, role, patch, expectedTier: DefaultTier), ct).ConfigureAwait(false);
+        var options = await LoadBuildOptionsAsync(champion, role, patch, false, ct).ConfigureAwait(false);
         options.Popular.Profile.Name = $"{champion.Name} - {role} - más popular";
         options.HighestWinrate.Profile.Name = $"{champion.Name} - {role} - mejor WR";
         return options;
     }
+    private async Task<BuildRecommendationOptions> LoadBuildOptionsAsync(Champion champion, Role role, string patch, bool isAram, CancellationToken ct)
+    {
+        var tier = isAram ? AramTier : DefaultTier;
+        var lane = isAram ? "all" : role.ToString().ToLowerInvariant();
+        var queue = isAram ? "aram" : "ranked";
+        var version = isAram ? Uri.EscapeDataString(string.Join('.', patch.Split('.').Take(2))) : "7";
+        var url = $"https://a1.lolalytics.com/mega/?ep=build-itemset&v=1&patch={version}&c={champion.Slug}&lane={lane}&tier={tier}&queue={queue}&region=all";
+        var page = isAram ? AramPageUrl(champion, patch) : PageUrl(champion, role, patch);
+        var pageTask = AutomaticRetry.RunAsync(token => http.GetStringAsync(page, token), ct);
+        var setsTask = AutomaticRetry.RunAsync(token => http.GetStringAsync(url, token), ct);
+        await Task.WhenAll(pageTask, setsTask).ConfigureAwait(false);
+        return await Task.Run(() =>
+        {
+            var sets = JsonNode.Parse(setsTask.Result)?["itemSets"] as JsonObject
+                ?? throw new InvalidDataException("Lolalytics no entregó el listado de conjuntos de objetos.");
+            return ParsePageOptions(pageTask.Result, champion.Id, role, patch, tier, isAram, sets);
+        }, ct).ConfigureAwait(false);
+    }
+
     public async Task<BuildOption> GetExperimentalRunePageAsync(Champion champion, Role role, Dataset catalog,
         BuildRecommendationOptions options, CancellationToken ct = default)
     {
@@ -128,8 +146,8 @@ public sealed class LolalyticsProvider(HttpClient http)
         $"https://lolalytics.com/lol/{champion.Slug}/aram/build/?tier={AramTier}&region=all&patch={Uri.EscapeDataString(string.Join('.', patch.Split('.').Take(2)))}";
     public async Task<BuildProfile> GetAramAsync(Champion champion, string patch, CancellationToken ct = default)
     {
-        var html = await AutomaticRetry.RunAsync(token => http.GetStringAsync(AramPageUrl(champion, patch), token), ct).ConfigureAwait(false);
-        var profile = await Task.Run(() => ParsePage(html, champion.Id, Role.Middle, patch, expectedTier: AramTier, isAram: true), ct).ConfigureAwait(false);
+        var options = await LoadBuildOptionsAsync(champion, Role.Middle, patch, true, ct).ConfigureAwait(false);
+        var profile = options.Recommended.Profile;
         profile.Name = $"{champion.Name} - ARAM";
         return profile;
     }
@@ -155,7 +173,7 @@ public sealed class LolalyticsProvider(HttpClient http)
     public static BuildProfile ParsePage(string html, int championId, Role role, string patch, string? expectedTier = null, bool isAram = false)
         => ParsePageOptions(html, championId, role, patch, expectedTier, isAram).Recommended.Profile;
 
-    public static BuildRecommendationOptions ParsePageOptions(string html, int championId, Role role, string patch, string? expectedTier = null, bool isAram = false)
+    public static BuildRecommendationOptions ParsePageOptions(string html, int championId, Role role, string patch, string? expectedTier = null, bool isAram = false, JsonObject? itemSets = null)
     {
         var script = Regex.Match(html, "<script\\s+type=[\"']qwik/json[\"'][^>]*>([\\s\\S]*?)</script>", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(3));
         if (!script.Success) throw new InvalidDataException("Lolalytics no entregó datos legibles. Abre la página o usa un perfil personalizado.");
@@ -221,7 +239,7 @@ public sealed class LolalyticsProvider(HttpClient http)
             if (!matched) throw new InvalidDataException("Lolalytics no confirmó los filtros Diamante+, región, posición y parche solicitados.");
         }
         if (expectedTier != null && !isAram && !raw.TryGetProperty("item1", out _)) throw new InvalidDataException("Lolalytics no proporcionó muestras por posición de compra para calcular la confianza.");
-        var details = new JsonObject();
+        var details = new JsonObject { ["itemSets"] = itemSets?.DeepClone() };
         details["championGames"] = header?["n"]?.DeepClone();
         foreach (var field in new[] { "boots", "item1", "item2", "item3", "item4", "item5", "startSet", "earlyItem", "winningItem" })
             if (raw.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.String) details[field] = Reference(value, 0);
@@ -299,6 +317,15 @@ public sealed class LolalyticsProvider(HttpClient http)
             evidence.AddRange(ranked.Where(x => includeAll || x.Games >= BuildItemConfidence.MinimumGames));
             blocks.Add(new() { Name = title, Items = ranked.Select(x => x.ItemId).ToArray() });
         }
+        var packs = details?["itemSets"] is JsonObject sets ? RankPacks(sets).ToArray() : null;
+        void AddPacks()
+        {
+            int rank = 0;
+            foreach (var pack in packs!)
+            {
+                blocks.Add(new() { Name = $"Build {++rank} - Confianza {pack.Lower:P2}", Items = pack.Items });
+            }
+        }
         bool hasPositions = details?["item1"] is JsonArray;
         if (hasPositions)
         {
@@ -330,16 +357,23 @@ public sealed class LolalyticsProvider(HttpClient http)
             int.TryParse(details["championGames"]?.ToString(), out var championGames);
             var earlyMinimum = EarlyItemSettings.Current.RequiredGames(championGames);
             AddRanked("early", "Objetos tempranos", details["earlyItem"], includeAll: true, excluded: earlyExcluded, minimumGames: earlyMinimum);
-            AddRanked("boots", "Botas", details!["boots"]);
-            for (int position = 1; position <= (details!["winningItem"] is JsonArray ? 2 : 5); position++)
+            var bootsTitle = priority.Length == 3 ? $"Botas - Maxear {string.Join(" > ", priority)}" : "Botas";
+            AddRanked("boots", bootsTitle, details!["boots"]);
+            if (packs != null) AddPacks();
+            for (int position = packs == null ? 1 : 4; position <= (details!["winningItem"] is JsonArray ? 2 : 5); position++)
             {
                 var max = position <= 3 && priority.Length >= position ? $" · maxear {priority[position - 1]}" : "";
                 AddRanked($"item{position}", $"Objeto {position}{max}", details![$"item{position}"]);
             }
-            AddRanked("winning", "Objetos ganadores · después del objeto 2", details!["winningItem"], includeAll: true);
+            var coreItems = packs is { Length: 3 }
+                ? packs[0].Items.Intersect(packs[1].Items).Intersect(packs[2].Items).ToHashSet()
+                : null;
+            AddRanked("winning", packs == null ? "Objetos ganadores · después del objeto 2" : "Objetos ganadores · después del trío",
+                details!["winningItem"], includeAll: true, excluded: coreItems);
         }
         else
         {
+            if (packs != null) AddPacks();
             foreach (var key in new[] { "item4", "item5", "item6" }) AddRanked(key, $"Alternativas · {key}", items[key]);
         }
         var (spell1Id, spell2Id) = ReadSummonerSpells(pick, isAram)
@@ -353,8 +387,40 @@ public sealed class LolalyticsProvider(HttpClient http)
             Spell1Id = spell1Id, Spell2Id = spell2Id,
             EarlySkills = early, SkillPriority = priority, ItemEvidence = evidence,
             Blocks = blocks.Where(b => b.Items.Length > 0).ToList(), AssociatedMaps = isAram ? [12] : [11],
-            Source = hasPositions ? (isAram ? $"Lolalytics · ARAM · Emerald+ · Global · Wilson {WinrateConfidence.LevelLabel} · confianza desde 200 partidas por posición; tempranos con filtro configurable; ganadores con límite inferior superior al 50%" : $"Lolalytics · Diamante+ · Global · Solo/Duo · Wilson {WinrateConfidence.LevelLabel} · confianza desde 200 partidas por posición; tempranos con filtro configurable; ganadores con límite inferior superior al 50% · mínimo 4 alternativas por posición si hay datos suficientes y hasta 2 inicios") : "Lolalytics · sin muestras por posición", Patch = patch
+            Source = packs != null ? $"Lolalytics · {(isAram ? "ARAM · Emerald+" : "Solo/Duo · Diamante+")} · Global · tríos sin botas por Wilson {WinrateConfidence.LevelLabel}" : hasPositions ? (isAram ? $"Lolalytics · ARAM · Emerald+ · Global · Wilson {WinrateConfidence.LevelLabel} · confianza desde 200 partidas por posición; tempranos con filtro configurable; ganadores con límite inferior superior al 50%" : $"Lolalytics · Diamante+ · Global · Solo/Duo · Wilson {WinrateConfidence.LevelLabel} · confianza desde 200 partidas por posición; tempranos con filtro configurable; ganadores con límite inferior superior al 50% · mínimo 4 alternativas por posición si hay datos suficientes y hasta 2 inicios") : "Lolalytics · sin muestras por posición", Patch = patch
         };
+    }
+
+    internal static IEnumerable<(int[] Items, int Games, double Lower)> RankPacks(JsonObject sets)
+    {
+        var totals = new Dictionary<(int First, int Second, int Third), (int Games, int Wins)>();
+        // Each exact-length table counts disjoint games. The 3+ view combines matching prefixes.
+        for (int size = 3; size <= 5; size++)
+        {
+            if (sets[$"itemSet{size}"] is not JsonArray rows) continue;
+            foreach (var row in rows.OfType<JsonArray>())
+            {
+                if (row.Count < 3 || row[0]?.ToString().Split('_') is not { } ids || ids.Length != size ||
+                    !int.TryParse(ids[0], out int first) || !int.TryParse(ids[1], out int second) ||
+                    !int.TryParse(ids[2], out int third) || Math.Min(first, Math.Min(second, third)) <= 0 ||
+                    !int.TryParse(row[1]?.ToString(), out int games) || games <= 0 ||
+                    !int.TryParse(row[2]?.ToString(), out int wins) || wins < 0 || wins > games) continue;
+                var key = (first, second, third);
+                if (key is (BuildItemConfidence.MejaisSoulstealerId, _, _) or
+                    (_, BuildItemConfidence.MejaisSoulstealerId, _) or (_, _, BuildItemConfidence.MejaisSoulstealerId))
+                    continue;
+                var total = totals.GetValueOrDefault(key);
+                totals[key] = (checked(total.Games + games), checked(total.Wins + wins));
+            }
+        }
+        if (totals.Count == 0) return [];
+        const decimal minimumShareOfMostPlayed = 0.05m;
+        int minimumGames = Math.Max(BuildItemConfidence.MinimumGames,
+            (int)Math.Ceiling(totals.Values.Max(pack => pack.Games) * minimumShareOfMostPlayed));
+        return totals.Where(pair => pair.Value.Games >= minimumGames)
+            .Select(pair => (pair.Key, pair.Value.Games, Lower: WinrateConfidence.Wilson(pair.Value.Wins, pair.Value.Games).Lower))
+            .OrderByDescending(pack => pack.Lower).ThenByDescending(pack => pack.Games).ThenBy(pack => pack.Key)
+            .Take(3).Select(pack => (new[] { pack.Key.First, pack.Key.Second, pack.Key.Third }, pack.Games, pack.Lower));
     }
 
     private static (int First, int Second)? ReadSummonerSpells(JsonNode? build, bool isAram)

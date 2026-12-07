@@ -275,7 +275,14 @@
                 <CheckBox x:Name="DirectMatchupCheck" Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Center"
                           Content="Match directo" Checked="RecommendationModeChanged" Unchecked="RecommendationModeChanged"
                           ToolTip="Marcado: cruces y sinergias de tu línea. Desmarcado: composición global." />
-                <TextBlock Grid.Column="2" Margin="10,0,0,0" VerticalAlignment="Center" Text="★ Favoritos primero · confianza estadística" Foreground="#A6B5C9" FontSize="12" TextWrapping="Wrap" />
+                <WrapPanel Grid.Column="2" Margin="10,0,0,0" VerticalAlignment="Center">
+                  <TextBlock Text="Fase experimental:" VerticalAlignment="Center" />
+                  <ComboBox x:Name="PhaseFilter" Width="150" Margin="6,0" SelectedIndex="0" SelectionChanged="PhaseFilterChanged" ToolTip="Filtra solo esta lista; no modifica la selección automática.">
+                    <ComboBoxItem Content="Todas" /><ComboBoxItem Content="Early (0–15)" /><ComboBoxItem Content="Mid (15–30)" /><ComboBoxItem Content="Late (30+)" /><ComboBoxItem Content="Estable" /><ComboBoxItem Content="Sin datos suficientes" />
+                  </ComboBox>
+                  <Button Content="Importar fases" Click="ImportPhasesClick" ToolTip="Importar JSON experimental con victorias y partidas por duración." />
+                  <TextBlock x:Name="PhaseStatus" Margin="8,0,0,0" VerticalAlignment="Center" Foreground="#A6B5C9" Text="Sin datos de fases" />
+                </WrapPanel>
               </Grid>
               <ListBox x:Name="SuggestionsList" Background="#0D1520" ScrollViewer.HorizontalScrollBarVisibility="Disabled" VirtualizingPanel.VirtualizationMode="Recycling" Grid.Row="1" SelectionChanged="SuggestionChanged" SelectionMode="Single" ItemTemplate="{StaticResource ChampionRowTemplate}" ItemsPanel="{StaticResource ChampionRowsPanel}" ItemContainerStyle="{StaticResource ChampionContainerStyle}" />
             </Grid>
@@ -296,13 +303,17 @@
               </Grid>
             </Border>
           </Grid>
-          <Border Grid.Column="1" Margin="10,0,0,0" Background="#121C2A" CornerRadius="14" Padding="16">
-            <ScrollViewer VerticalScrollBarVisibility="Auto">
+          <Decorator x:Name="PreparationHost" Grid.Column="1" Margin="10,0,0,0">
+          <Border x:Name="PreparationCard" Background="#121C2A" CornerRadius="14" Padding="16">
+            <ScrollViewer x:Name="PreparationScroll" VerticalScrollBarVisibility="Auto">
               <StackPanel>
-                <TextBlock Text="PREPARACIÓN" FontSize="12" Foreground="#78E0C4" FontWeight="SemiBold" />
+                <TextBlock x:Name="PreparationHeading" Text="PREPARACIÓN" FontSize="12" Foreground="#78E0C4" FontWeight="SemiBold" />
+                <local:PortraitImage x:Name="LockedPortrait" Width="64" Height="64" HorizontalAlignment="Left" Margin="0,8,0,0" Visibility="Collapsed" />
                 <TextBlock x:Name="PreviewTitle" Text="Selecciona un campeón" FontSize="21" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,5,0,0" />
-                <TextBlock x:Name="PreviewState" Text="Al confirmar se aplicará tu perfil o la recomendación de Lolalytics." FontSize="12" TextWrapping="Wrap" Margin="0,5,0,0" />
-                <TextBlock x:Name="PreviewSource" FontSize="11" Foreground="#A6B5C9" TextWrapping="Wrap" Margin="0,5,0,0" />
+                <StackPanel x:Name="LockedDraftDetails" Visibility="Collapsed" Margin="0,8,0,0">
+                  <TextBlock Text="{Binding Text, ElementName=DraftText}" TextWrapping="Wrap" />
+                  <TextBlock Text="{Binding Text, ElementName=DraftWinrateText}" Foreground="#78E0C4" TextWrapping="Wrap" Margin="0,4,0,0" />
+                </StackPanel>
                 <Grid x:Name="PreparationTeams" Visibility="Collapsed" Margin="0,8,0,2">
                   <Grid.ColumnDefinitions>
                     <ColumnDefinition />
@@ -317,6 +328,11 @@
                     <ItemsControl x:Name="PreparationEnemies" ItemTemplate="{StaticResource PreparationMatchRow}" />
                   </StackPanel>
                 </Grid>
+                <TextBlock x:Name="LockedConfigurationHeading" Text="Configuración" Visibility="Collapsed" FontSize="15" FontWeight="SemiBold" Margin="0,10,0,0" />
+                <TextBlock x:Name="PreviewState" Text="Al confirmar se aplicará tu perfil o la recomendación de Lolalytics." FontSize="12" TextWrapping="Wrap" Margin="0,5,0,0" />
+                <TextBlock x:Name="PreviewSource" FontSize="11" Foreground="#A6B5C9" TextWrapping="Wrap" Margin="0,5,0,0" />
+                <Button x:Name="LockedRetryButton" Content="Reintentar importación de configuración" Click="RetryLockedLoadoutClick" Visibility="Collapsed" HorizontalAlignment="Left" Margin="0,8,0,0" />
+                <StackPanel x:Name="PreparationOptions">
                 <Border Height="1" Background="#29384B" Margin="0,5,0,0" />
                 <TextBlock Text="Elige runas y build" FontSize="15" FontWeight="SemiBold" Margin="0,5,0,0" />
                 <TextBlock x:Name="BuildOptionsStatus" Text="Selecciona un campeón para comparar opciones." FontSize="12" Foreground="#A6B5C9" TextWrapping="Wrap" Margin="0,5,0,0" />
@@ -326,6 +342,7 @@
                 <TextBlock x:Name="ExperimentalRuneStatus" Visibility="Collapsed" TextWrapping="Wrap" FontSize="12" Margin="0,4,0,0" />
                 <TextBlock x:Name="PersonalBuildOptionsTitle" Text="Mis perfiles" FontSize="14" FontWeight="SemiBold" Visibility="Collapsed" Margin="0,5,0,0" />
                 <StackPanel x:Name="PersonalBuildOptions" Margin="0,5,0,0" />
+                </StackPanel>
                 <Border Height="1" Background="#29384B" Margin="0,5,0,0" />
                 <TextBlock Text="Runas seleccionadas" FontSize="14" FontWeight="SemiBold" Margin="0,5,0,0" />
                 <WrapPanel x:Name="PreviewRunes" Margin="0,5,0,0" />
@@ -336,10 +353,11 @@
                 <TextBlock x:Name="PreviewSkills" Text="Prioridad de habilidades" Visibility="Collapsed" FontSize="14" FontWeight="SemiBold" Margin="0,5,0,0" />
                 <TextBlock x:Name="PreviewItemSetTitle" Text="Conjunto de objetos" FontSize="14" FontWeight="SemiBold" Margin="0,5,0,0" />
                 <StackPanel x:Name="PreviewItems" Margin="0,5,0,0" />
-                <Button Content="Abrir en el editor" Click="PreviewEditClick" HorizontalAlignment="Left" Margin="0,5,0,0" />
+                <Button x:Name="PreviewEditButton" Content="Abrir en el editor" Click="PreviewEditClick" HorizontalAlignment="Left" Margin="0,5,0,0" />
               </StackPanel>
             </ScrollViewer>
           </Border>
+          </Decorator>
         </Grid>
       </TabItem>
       <TabItem x:Name="LoadoutTab" Header="Runas y objetos">
@@ -801,6 +819,7 @@
       <Button x:Name="DatasetUpdateButton" Grid.Column="1" Content="Actualizar datos" Click="RefreshClick" VerticalAlignment="Center" />
     </Grid>
     </Grid>
+    <Decorator x:Name="LockedDraftView" Visibility="Collapsed" MaxWidth="900" />
     <DockPanel x:Name="VerticalView" Visibility="Collapsed">
       <DockPanel DockPanel.Dock="Top" Margin="0,0,0,14">
         <Button DockPanel.Dock="Right" Content="Vista completa" Click="ToggleVerticalView" />

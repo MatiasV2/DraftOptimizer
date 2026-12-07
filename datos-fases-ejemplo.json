@@ -1,0 +1,10 @@
+{
+  "patch": "16.23",
+  "source": "Ejemplo ficticio",
+  "tier": "Diamond+",
+  "region": "Global",
+  "champions": [
+    { "championId": 103, "role": 2, "early": { "wins": 540, "games": 1000 }, "mid": { "wins": 500, "games": 1000 }, "late": { "wins": 535, "games": 1000 } },
+    { "championId": 1, "role": 2, "early": { "wins": 550, "games": 1000 }, "mid": { "wins": 545, "games": 1000 }, "late": { "wins": 540, "games": 1000 } }
+  ]
+}

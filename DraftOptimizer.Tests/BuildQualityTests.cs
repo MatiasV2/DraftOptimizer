@@ -61,12 +61,52 @@ static class BuildQualityTests
         expandedDetails["item1"]!.AsArray().Add(JsonNode.Parse("[3089,20,0,1]"));
         expandedDetails["boots"]!.AsArray().Add(JsonNode.Parse("[3020,60,0,1000]"));
         expandedDetails["winningItem"] = JsonNode.Parse("[[3089,99,0,100],[3157,50,0,10000],[3135,49,0,1000],[3116,45,0,1000],[3102,40,0,1],[3041,98,0,100]]");
+        var packDetails = expandedDetails.DeepClone();
+        packDetails["itemSets"] = JsonNode.Parse("""
+            {
+              "itemSet3": [["3118_3100_4645",100,40],["3100_3118_4645",500,300],["3118_4645_3100",400,220],["3157_3118_3100",1,1],
+                           ["3041_3118_3100",1000,990],["3118_3041_3100",1000,990],["3118_3100_3041",1000,990]],
+              "itemSet4": [["3118_3100_4645_3041",400,320]],
+              "itemSet5": [["3118_3100_4645_3157_3089",100,90]],
+              "itemBootSet3": [["3020_3118_3100",1000,990]]
+            }
+            """);
+        packDetails["winningItem"] = JsonNode.Parse("[[3118,95,0,800],[3100,90,0,600],[3089,80,0,500]]");
+        var packProfile = LolalyticsProvider.ParseSummary(fixture["summary"]!, 103, Role.Middle, "16.22", packDetails);
+        var packs = packProfile.Blocks.Where(block => block.Name.StartsWith("Build ")).ToList();
+        check(packs.Count == 3 && packs[0].Items.SequenceEqual([3118,3100,4645]) &&
+            packs[0].Name == $"Build 1 - Confianza {WinrateConfidence.Wilson(450,600).Lower:P2}" &&
+            packProfile.Blocks.Any(block => block.Name == "Botas - Maxear Q > W > E") &&
+            packs[1].Items.SequenceEqual([3100,3118,4645]) && packs[2].Items.SequenceEqual([3118,4645,3100]) &&
+            !packProfile.Blocks.Any(block => block.Name.StartsWith("Objeto ")) &&
+            packProfile.Blocks.Last().Name == "Objetos ganadores · después del trío",
+            "Los tríos 3+ suman partidas por orden de compra y eligen los tres mejores por Wilson sin botas");
+        check(packProfile.Blocks.Last().Items.SequenceEqual([3089]) &&
+            packProfile.ItemEvidence.Where(item => item.Slot == "winning").Select(item => item.ItemId).SequenceEqual([3089]),
+            "Los objetos presentes en los tres tríos se excluyen de los ganadores aunque cambien de posición");
+        var fewerPacks = packDetails.DeepClone();
+        fewerPacks["itemSets"]!["itemSet3"]!.AsArray().RemoveAt(2);
+        var twoPackProfile = LolalyticsProvider.ParseSummary(fixture["summary"]!, 103, Role.Middle, "16.22", fewerPacks);
+        check(twoPackProfile.Blocks.Count(block => block.Name.StartsWith("Build ")) == 2 &&
+            twoPackProfile.Blocks.Last().Items.SequenceEqual([3118,3100,3089]),
+            "Con solo dos tríos se conservan todos los objetos ganadores elegibles");
+        var xayahSets = JsonNode.Parse("""
+            {"itemSet3":[["3508_3095_3031",19,17],["3032_6675_3031",16805,10292],
+                         ["3095_6675_3031",840,750],["3032_3031_6675",841,505]]}
+            """)!.AsObject();
+        var supported = LolalyticsProvider.RankPacks(xayahSets).ToList();
+        check(supported.Count == 2 && supported.Any(pack => pack.Games == 16805) && supported.Any(pack => pack.Games == 841),
+            "Los tríos requieren al menos el 5% de la muestra más frecuente antes de ordenar por Wilson");
+        var sparseSets = JsonNode.Parse("""{"itemSet3":[["3508_3095_3031",19,17],["3032_6675_3031",199,199]]}""")!.AsObject();
+        check(!LolalyticsProvider.RankPacks(sparseSets).Any(),
+            "Con menos de 200 partidas ningún trío se recomienda para completar el listado");
+
         var expanded = LolalyticsProvider.ParseSummary(fixture["summary"]!,103,Role.Middle,"16.22",expandedDetails);
         data.Validate(expanded);
         var earlyIndex = expanded.Blocks.FindIndex(b => b.Name == "Objetos tempranos");
         var winningIndex = expanded.Blocks.FindIndex(b => b.Name.StartsWith("Objetos ganadores"));
         check(earlyIndex > 0 && expanded.Blocks.Take(earlyIndex).All(b => b.Name.StartsWith("Inicio")) &&
-            earlyIndex < expanded.Blocks.FindIndex(b => b.Name == "Botas") &&
+            earlyIndex < expanded.Blocks.FindIndex(b => b.Name.StartsWith("Botas")) &&
             expanded.Blocks[earlyIndex].Items.Order().SequenceEqual(new[] {1052,2003}.Order()),
             "Early items siguen a los iniciales y excluyen todas las alternativas de objeto 1 y botas");
         var winners = expanded.ItemEvidence.Where(x => x.Slot == "winning").ToList();
@@ -131,7 +171,7 @@ static class BuildQualityTests
         check(noBoots.Blocks.SelectMany(block => block.Items).All(id => id != 9999) &&
             noBoots.ItemEvidence.All(item => item.ItemId != 9999) &&
             noBoots.Perks.SequenceEqual(profile.Perks) &&
-            noBoots.Blocks.Single(block => block.Name == "Botas").Items.Length >= profile.Blocks.Single(block => block.Name == "Botas").Items.Length,
+            noBoots.Blocks.Single(block => block.Name.StartsWith("Botas")).Items.Length >= profile.Blocks.Single(block => block.Name.StartsWith("Botas")).Items.Length,
             "La alternativa 9999 de botas no bloquea runas ni desplaza las botas reales de la build");
         check(profile.EarlySkills.SequenceEqual(["W","Q","E"]) && profile.SkillPriority.SequenceEqual(["Q","W","E"]), "Datos D2+ reales distinguen habilidades de nivel 1–3 de prioridad de maxeo");
         check(profile.Blocks[0].Name.Contains("lvl1 W / lvl2 Q / lvl3 E") && profile.Blocks[0].Items.Count(x => x == 2003) == 2, "Título inicial contiene habilidades y conserva cantidades de consumibles");

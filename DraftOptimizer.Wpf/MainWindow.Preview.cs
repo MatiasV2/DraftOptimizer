@@ -10,33 +10,82 @@ public sealed partial class MainWindow
 {
     private BuildProfile? _previewProfile;
     private string? _previewKey;
+    private (long GameId, int ChampionId)? _manualLoadoutTarget;
+    private bool _lockedFromVerticalView;
+    private bool ShowingLockedDraft => LockedDraftView.Visibility == Visibility.Visible;
+    private Champion? PreviewChampion => ShowingLockedDraft
+        ? _data?.Champions.FirstOrDefault(c => c.Id == _draft?.LocalLockedChampion)
+        : SelectedChampion;
+    private Role PreviewRole => ShowingLockedDraft && _draft is { } draft &&
+        Roles.TryParse(draft.MyTeam.FirstOrDefault(p => p.CellId == draft.LocalPlayerCellId)?.AssignedPosition ?? "", out var role)
+        ? role : SelectedRole;
+
+    private void UpdateLockedDraftView(bool locked)
+    {
+        if (ShowingLockedDraft == locked) return;
+        if (locked)
+        {
+            _lockedFromVerticalView = VerticalView.Visibility == Visibility.Visible;
+            PreparationHost.Child = null;
+            LockedDraftView.Child = PreparationCard;
+        }
+        else
+        {
+            LockedDraftView.Child = null;
+            PreparationHost.Child = PreparationCard;
+        }
+        var visibility = locked ? Visibility.Visible : Visibility.Collapsed;
+        LockedDraftView.Visibility = LockedPortrait.Visibility = LockedDraftDetails.Visibility =
+            LockedRetryButton.Visibility = LockedConfigurationHeading.Visibility = visibility;
+        PreparationOptions.Visibility = PreviewEditButton.Visibility = locked ? Visibility.Collapsed : Visibility.Visible;
+        PreparationHeading.Text = locked ? "CAMPEÓN CONFIRMADO" : "PREPARACIÓN";
+        if (!locked) LockedPortrait.Url = null;
+        FullView.Visibility = !locked && !_lockedFromVerticalView ? Visibility.Visible : Visibility.Collapsed;
+        VerticalView.Visibility = !locked && _lockedFromVerticalView ? Visibility.Visible : Visibility.Collapsed;
+        PreparationScroll.ScrollToTop();
+        _previewKey = null;
+    }
+
+    private void RetryLockedLoadoutClick(object sender, RoutedEventArgs e)
+    {
+        if (_draft is not { LocalLockedChampion: > 0 } draft || !LockedRetryButton.IsEnabled) return;
+        _manualLoadoutTarget = (draft.GameId, draft.LocalLockedChampion);
+        LockedRetryButton.IsEnabled = false;
+        _loadout.Reset();
+        _ = PollAsync();
+    }
+
     private void UpdateLoadoutPreview()
     {
         if (PreviewTitle == null || _data == null || _initializing) return;
-        var champion = SelectedChampion;
-        if (champion == null) { PreparationTeams.Visibility = Visibility.Collapsed; return; }
-        var role = SelectedRole;
-        bool Matches(BuildProfile? p) => p?.ChampionId == champion.Id && p.Role == role;
+        var champion = PreviewChampion;
+        var role = PreviewRole;
         var prepared = _loadout.Prepared;
-        var profile = SelectedDraftBuildProfile(champion.Id, role) ?? (Matches(prepared) && prepared?.IsAram == _aramRoleMode ? prepared : null);
+        if (prepared?.ChampionId != champion?.Id || prepared?.Role != role || prepared?.IsAram != _aramRoleMode) prepared = null;
+        var selected = champion == null ? null : SelectedDraftBuildProfile(champion.Id, role);
+        var profile = ShowingLockedDraft && prepared != null ? prepared : selected ?? prepared;
         if (profile is { Perks.Length: 0 } && prepared?.Id == profile.Id) profile = prepared;
-        var recommendation = SelectedDraftBuildOption(champion.Id, role);
+        var recommendation = champion == null ? null : SelectedDraftBuildOption(champion.Id, role);
         if (!ReferenceEquals(recommendation?.Profile, profile)) recommendation = null;
         bool automatic = ReferenceEquals(profile, prepared) && profile != null;
-        var state = automatic ? _loadout.Status : profile == null ? "Sin perfil. Al confirmar se cargará Lolalytics Diamante+ automáticamente." : recommendation != null ? "Opción de Lolalytics seleccionada." : "Perfil personal disponible. Se aplicará al confirmar este campeón.";
+        var state = ShowingLockedDraft ? LoadoutStatus.Text : automatic ? _loadout.Status : profile == null ? "Sin perfil. Al confirmar se cargará Lolalytics Diamante+ automáticamente." : recommendation != null ? "Opción de Lolalytics seleccionada." : "Perfil personal disponible. Se aplicará al confirmar este campeón.";
         var spells = profile?.SpellsFor(_favorites.FlashKey) ?? default;
-        var key = $"{champion.Id}|{role}|{state}|{profile?.Id}|{profile?.UpdatedAt}|{spells.D}|{spells.F}|{profile?.GetHashCode()}|{_data.Date}";
+        var key = $"{champion?.Id}|{_draft?.LocalLockedChampion}|{role}|{state}|{profile?.Id}|{profile?.UpdatedAt}|{spells.D}|{spells.F}|{profile?.GetHashCode()}|{_data.Date}";
         if (_previewKey == key) return;
         _previewKey = key; _previewProfile = profile;
         UpdateChampionDetails();
-        PreviewTitle.Text = champion.Name + " - " + role;
+        var name = champion?.Name ?? (ShowingLockedDraft ? _data.NameOf(_draft!.LocalLockedChampion) : "Selecciona un campeón");
+        PreviewTitle.Text = champion == null && !ShowingLockedDraft ? name : $"{name} · {(_aramRoleMode ? "ARAM" : role.ToString())}";
+        if (ShowingLockedDraft)
+            LockedPortrait.Url = champion == null ? null : $"https://ddragon.leagueoflegends.com/cdn/{_data.Patch}/img/champion/{champion.Key}.png";
         PreviewState.Text = state;
-        PreviewSource.Text = profile == null ? "Diamante+ · región Global · posición seleccionada" : StatisticsSourceLabel(profile.Source) + " · " + profile.Patch;
+        PreviewSource.Text = profile != null ? StatisticsSourceLabel(profile.Source) + " · " + profile.Patch
+            : ShowingLockedDraft ? "" : "Diamante+ · región Global · posición seleccionada";
         PreviewRunes.Children.Clear();
         PreviewShards.Children.Clear();
         PreviewSpells.Children.Clear();
         PreviewItems.Children.Clear();
-        PreviewItemSetTitle.Text = profile == null ? "Conjunto de objetos" : profile.LeagueItemSetTitle(champion.Name);
+        PreviewItemSetTitle.Text = profile == null ? "Conjunto de objetos" : profile.LeagueItemSetTitle(name);
         PreviewSkills.Visibility = profile?.SkillPriority.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         PreviewSkills.ToolTip = profile?.SkillPriority.Length > 0 ? "Maxeo · " + string.Join(" → ", profile.SkillPriority) : null;
         if (profile == null) return;

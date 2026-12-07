@@ -139,8 +139,9 @@ public sealed class DraftSession
     public List<Player> TheirTeam { get; set; } = [];
     public List<List<DraftAction>> Actions { get; set; } = [];
     [JsonIgnore] public DraftAction? CurrentPick => Actions.SelectMany(x => x).FirstOrDefault(x => x.ActorCellId == LocalPlayerCellId && x.Type == "pick" && x.IsInProgress && !x.Completed);
+    [JsonIgnore] public DraftAction? PendingPick => Actions.SelectMany(x => x).FirstOrDefault(x => x.ActorCellId == LocalPlayerCellId && x.Type == "pick" && !x.Completed);
     [JsonIgnore] public DraftAction? CurrentBan => Actions.SelectMany(x => x).FirstOrDefault(x => x.ActorCellId == LocalPlayerCellId && x.Type == "ban" && x.IsInProgress && !x.Completed);
-    [JsonIgnore] public int LocalVisibleChampion => CurrentPick is { ChampionId: > 0 } action ? action.ChampionId : MyTeam.FirstOrDefault(p => p.CellId == LocalPlayerCellId)?.VisibleChampion ?? 0;
+    [JsonIgnore] public int LocalVisibleChampion => PendingPick is { ChampionId: > 0 } action ? action.ChampionId : MyTeam.FirstOrDefault(p => p.CellId == LocalPlayerCellId)?.VisibleChampion ?? 0;
     [JsonIgnore] public int LocalLockedChampion => Actions.SelectMany(a => a).FirstOrDefault(a => a.ActorCellId == LocalPlayerCellId && a.Type == "pick" && a.Completed && a.ChampionId > 0)?.ChampionId ??
         (IsFinalization ? MyTeam.FirstOrDefault(p => p.CellId == LocalPlayerCellId)?.ChampionId ?? 0 : 0);
     [JsonIgnore] public bool IsFinalization => string.Equals(Timer?.Phase, "FINALIZATION", StringComparison.OrdinalIgnoreCase) ||

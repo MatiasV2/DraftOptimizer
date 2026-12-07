@@ -92,13 +92,13 @@ public sealed partial class MainWindow
 
     private void UpdateChampionDetails()
     {
-        if (_data == null || SelectedChampion is not { } champion)
+        if (_data == null || PreviewChampion is not { } champion)
         {
             PreparationTeams.Visibility = Visibility.Collapsed;
             return;
         }
-        var role = SelectedRole;
-        if (VerticalDetail.IsVisible) UpdateVerticalDetail(champion, role);
+        var role = PreviewRole;
+        if (!ShowingLockedDraft && VerticalDetail.IsVisible) UpdateVerticalDetail(champion, role);
         var composition = _draft == null || _aramRoleMode ? null : DraftRoleInference.Infer(_data, _context, _draft, role);
         var analyzer = _context == null ? null : new DraftAnalyzer(_data, _context);
         MatchRow[] Rows(bool enemy)

@@ -5,6 +5,12 @@ using System.Text.Json.Nodes;
 int passed = 0, failed = 0;
 void Check(bool condition, string name) { if (!condition) { Console.WriteLine("FAIL: " + name); failed++; return; } Console.WriteLine("PASS: " + name); passed++; }
 void Reject(Action action, string name) { try { action(); } catch (Exception ex) when (ex is InvalidDataException or System.Text.Json.JsonException) { Check(true, name); return; } throw new Exception("FAIL: " + name); }
+var phaseEntry = new PhaseEntry(1, Role.Top, new(540, 1000), new(500, 1000), new(535, 1000));
+Check(ChampionPhaseClassifier.Classify(phaseEntry)?.Phases == (ChampionPhase.Early | ChampionPhase.Late), "Fases early-late según cercanía al máximo");
+Check(ChampionPhaseClassifier.Classify(phaseEntry with { Early = new(55, 100), Mid = new(54, 100), Late = new(54, 100) }) is { Phases: ChampionPhase.None, Strength: "Fuerte" }, "Perfil fuerte estable");
+Check(ChampionPhaseClassifier.Classify(phaseEntry with { Early = new(44, 100), Mid = new(45, 100), Late = new(44, 100) }) is { Phases: ChampionPhase.None, Strength: "Débil" }, "Perfil débil estable");
+Check(ChampionPhaseClassifier.Classify(phaseEntry with { Early = new(20, 99) }) == null, "Fases sin muestra suficiente");
+Reject(() => new PhaseDataset("16.23", "Prueba", "Diamond+", "Global", [phaseEntry, phaseEntry]).Validate(), "Rechaza fases duplicadas");
 using var data = new Dataset(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Data", "current-patch.json")));
 Check(data.Champions.Count > 160, "Catálogo de campeones real");
 using (var itemCatalogData = new Dataset("""

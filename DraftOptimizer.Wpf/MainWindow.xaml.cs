@@ -79,7 +79,7 @@ public sealed partial class MainWindow : Window
         ProfilesBox.ItemsSource = _profiles;
         InitializeSimulation();
         InitializeBackgroundWork();
-        SuggestionsList.ItemsSource = _championRows;
+        InitializePhaseFilter();
         SetChampionPresentation(SuggestionsList, portraits: true);
         _http.DefaultRequestHeaders.UserAgent.ParseAdd("DraftOptimizer/0.1");
         _timer.Tick += async (_, _) => await PollAsync();
@@ -585,6 +585,7 @@ public sealed partial class MainWindow : Window
                 if (_leagueSummonerId != summonerId)
                 {
                     _loadout.Reset();
+                    _manualLoadoutTarget = null;
                     _autoDraft.PauseCurrentTurn();
                     _autoBanAttempted = null;
                     _followedChampion = 0;
@@ -597,6 +598,10 @@ public sealed partial class MainWindow : Window
             }
             if (_draft?.GameId != state.Draft?.GameId) _receipts.Clear();
             _draft = state.Draft;
+            if (_manualLoadoutTarget != (_draft?.GameId ?? 0, _draft?.LocalLockedChampion ?? 0))
+                _manualLoadoutTarget = null;
+            var locked = state.Phase == "ChampSelect" && _draft?.LocalLockedChampion > 0;
+            UpdateLockedDraftView(locked);
             SetAramRoleMode(_draft?.IsAram == true);
             AdvanceLoadout(state);
             if (_draft?.CurrentBan != null && !_draft.IsAram) await AdvanceBanAsync();
@@ -604,7 +609,17 @@ public sealed partial class MainWindow : Window
             ConnectionText.Text = "● League conectado · " + state.Phase;
             _timer.Interval = _draft == null ? TimeSpan.FromSeconds(2) : TimeSpan.FromMilliseconds(_draft.CurrentPick == null && _draft.CurrentBan == null ? 500 : 200);
             var remaining = _draft?.Timer?.RemainingMilliseconds(DateTimeOffset.UtcNow);
-            DraftText.Text = _draft == null ? "Esperando la selección de campeones." : _draft.IsAram ? "ARAM · opciones disponibles del banco." : _draft.CurrentPick != null ? "Es tu turno de seleccionar." + (remaining.HasValue ? $" Quedan {Math.Ceiling(remaining.Value / 1000):F0} s." : "") : "Draft en curso · esperando tu turno.";
+            DraftText.Text = _draft switch
+            {
+                null => "Esperando la selección de campeones.",
+                { IsAram: true } when locked => "ARAM · draft en curso.",
+                { IsFinalization: true } when locked => "Finalizando el draft.",
+                _ when locked => "Draft en curso.",
+                { IsAram: true } => "ARAM · opciones disponibles del banco.",
+                { CurrentPick: not null } => "Es tu turno de seleccionar." +
+                    (remaining.HasValue ? $" Quedan {Math.Ceiling(remaining.Value / 1000):F0} s." : ""),
+                _ => "Draft en curso · esperando tu turno."
+            };
             if (_draft == null) _followedChampion = 0;
             if (FollowBox.IsChecked == true && !_busy && _draft != null)
             {
@@ -634,6 +649,8 @@ public sealed partial class MainWindow : Window
         {
             ErrorLog.Write("Sondeo del cliente de League", ex);
             _receipts.Clear(); _lcu.Disconnect(); _draft = null; _pickable = null; _followedChampion = 0; _leagueSummonerId = null;
+            _manualLoadoutTarget = null;
+            UpdateLockedDraftView(false);
             _timer.Interval = TimeSpan.FromSeconds(2);
             _autoDraft.PauseCurrentTurn();
             _loadout.Reset(); SetLoadoutStatus("Runas y objetos: cliente desconectado.");
@@ -651,10 +668,11 @@ public sealed partial class MainWindow : Window
     private async Task RefreshSuggestionsAsync()
     {
         if (_initializing || _data == null || _searchDelay.IsEnabled || _closed.IsCancellationRequested) return;
-        var data = _data; var context = _context; var role = SelectedRole;
+        RefreshPhaseFilter();
+        var data = _data; var context = _context; var role = PreviewRole;
         var snapshot = CaptureDraftSnapshot(out var draftKey);
         var pickable = _pickable?.ToHashSet();
-        var search = VerticalView.Visibility == Visibility.Visible ? "" : SearchBox.Text?.Trim() ?? "";
+        var search = ShowingLockedDraft || VerticalView.Visibility == Visibility.Visible ? "" : SearchBox.Text?.Trim() ?? "";
         var directMatchup = DirectMatchupCheck.IsChecked == true && !_aramRoleMode;
         var favorites = _favorites.ForRole(role).ToHashSet();
         bool favoritesValid = _favoritesValid;
@@ -765,15 +783,14 @@ public sealed partial class MainWindow : Window
         if (!snapshot.HasCompositionPicks) { SetDraftSummary("Sin picks: confianza del rol seleccionado; el puntaje cambiará a draft al aparecer picks."); return; }
         if (_context == null) { SetDraftSummary("WR del draft no disponible: faltan estadísticas de contexto de 30 días."); return; }
         var result = work.Analysis!;
-        SetDraftSummary($"WR estimado del draft actual: {result.Winrate:P1} · confianza {(result.HasConfidence ? (result.ConfidenceLower * 100).ToString("F1") : "—")} · rango {result.ConfidenceLower:P1}–{result.ConfidenceUpper:P1} · {result.AllyPicks + result.EnemyPicks}/10 picks · {result.MatchupPairs} cruces y {result.SynergyPairs} sinergias." +
-            (result.InferredRoles > 0 ? $" {result.InferredRoles} roles estimados (*)." : ""));
+        SetDraftSummary($"WR estimado del draft actual: {result.Winrate:P1}");
     }
     private void SetDraftSummary(string text) { DraftWinrateText.Text = text; ChampionDraftSummary.Text = text; }
     private void SetLoadoutStatus(string text)
     {
         LoadoutStatus.Text = text; ChampionLoadoutSummary.Text = text; UpdateLoadoutPreview();
         UpdateVerticalReceipts();
-        if (_loadout.Error != null && _notifiedLoadoutFailure != _loadout.FailureId)
+        if (!ShowingLockedDraft && _loadout.Error != null && _notifiedLoadoutFailure != _loadout.FailureId)
         {
             _notifiedLoadoutFailure = _loadout.FailureId;
             ShowBuildAlert(text, () => { _loadout.Reset(); _ = PollAsync(); });
@@ -801,6 +818,7 @@ public sealed partial class MainWindow : Window
     private void RecommendationModeChanged(object sender, RoutedEventArgs e) => RefreshSuggestions();
     private void FiltersChanged(object sender, SelectionChangedEventArgs e)
     {
+        RefreshPhaseFilter();
         if (!_initializing && !_aramRoleMode && RoleBox.SelectedItem is Role)
         {
             _selectFirstSuggestion = !_loadingProfile && !_followingClientRole;
@@ -1454,7 +1472,7 @@ public sealed partial class MainWindow : Window
         try
         {
             IReadOnlyList<Suggestion> recommendations = Array.Empty<Suggestion>();
-            if (_draft?.CurrentPick != null && _favorites.AutoHoverEnabled && (context != null || !_draft.HasCompositionPicks))
+            if (_draft?.PendingPick != null && _favorites.AutoHoverEnabled && (context != null || !_draft.HasCompositionPicks))
             {
                 var snapshot = CaptureDraftSnapshot(out _);
                 var work = await DraftComputation.CalculateAsync(data, context, role, snapshot, _pickable?.ToHashSet(), false, false, _closed.Token);
@@ -1471,6 +1489,7 @@ public sealed partial class MainWindow : Window
     }
     private void AdvanceLoadout(ClientState state)
     {
+        LockedRetryButton.IsEnabled = ShowingLockedDraft && _data != null && !_busy && _profilesValid && _loadout.Pending.IsCompleted;
         if (_data == null || _busy) return;
         try
         {
@@ -1483,7 +1502,8 @@ public sealed partial class MainWindow : Window
                 _loadoutSuppressedGameId = state.Draft?.GameId ?? 0;
                 _loadoutSuppressedForGame.Clear();
             }
-            if (id > 0 && _loadoutSuppressedForGame.Contains((id, role)))
+            bool manual = _manualLoadoutTarget == (state.Draft?.GameId ?? 0, id);
+            if (!manual && id > 0 && _loadoutSuppressedForGame.Contains((id, role)))
             {
                 _loadout.Reset();
                 SetLoadoutStatus("Aplicación automática pausada para este campeón porque eliminaste su perfil en esta partida.");
@@ -1491,7 +1511,7 @@ public sealed partial class MainWindow : Window
             }
             if (id > 0)
                 profile = SelectedDraftBuildProfile(id, role);
-            _loadout.Observe(state, _data, role, profile, _favoritesValid && _profilesValid && _favorites.AutoLoadoutEnabled,
+            _loadout.Observe(state, _data, role, profile, _profilesValid && (manual || (_favoritesValid && _favorites.AutoLoadoutEnabled)),
                 async (champion, position, patch, isAram, ct) =>
                 {
                     var provider = new LolalyticsProvider(_http);
@@ -1514,6 +1534,7 @@ public sealed partial class MainWindow : Window
                         await ExportPartAsync(prepared, ExportPart.Spells, ct, target);
                     }
                 });
+            LockedRetryButton.IsEnabled = ShowingLockedDraft && _profilesValid && _loadout.Pending.IsCompleted;
             SetLoadoutStatus(_loadout.Status);
         }
         catch (Exception ex) { ErrorLog.Write("MainWindow.xaml", ex); _loadout.Reset(); SetLoadoutStatus("Revisa el perfil antes de aplicar automáticamente: " + ex.Message); }

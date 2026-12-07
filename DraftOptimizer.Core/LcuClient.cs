@@ -140,7 +140,7 @@ public sealed class LcuClient : IDisposable
         bool Matches(DraftSession? draft)
         {
             if (draft == null || draft.GameId != pick.GameId || draft.LocalPlayerCellId != pick.CellId ||
-                draft.CurrentPick?.Id != pick.ActionId || draft.LocalVisibleChampion != pick.ExpectedVisibleChampion) return false;
+                draft.PendingPick?.Id != pick.ActionId || (pick.Complete && draft.CurrentPick?.Id != pick.ActionId) || draft.LocalVisibleChampion != pick.ExpectedVisibleChampion) return false;
             var assigned = draft.MyTeam.FirstOrDefault(p => p.CellId == pick.CellId)?.AssignedPosition ?? "";
             if (Roles.TryParse(assigned, out var role) && role != pick.Role) return false;
             if (draft.Unavailable(includeLocalPlayer: false).Contains(pick.ChampionId)) return false;

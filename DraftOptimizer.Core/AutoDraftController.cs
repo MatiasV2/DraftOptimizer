@@ -17,14 +17,14 @@ public sealed class AutoDraftController
     }
     public void PauseCurrentTurn(DraftSession? draft = null)
     {
-        if (draft?.CurrentPick is { } action) _turn = (draft.GameId, action.Id, draft.LocalPlayerCellId);
+        if (draft?.PendingPick is { } action) _turn = (draft.GameId, action.Id, draft.LocalPlayerCellId);
         _paused = true;
         Status = "Automatización pausada para este turno; selección manual disponible.";
     }
     public async Task TickAsync(Dataset data, Dataset? context, DraftSession? draft, HashSet<int>? pickable,
         FavoriteSettings settings, Role role, DateTimeOffset now, Func<AutomaticPickRequest, Task<bool>> send, IReadOnlyList<Suggestion>? recommendations = null)
     {
-        if (draft?.CurrentPick is not { } action) { Reset(); return; }
+        if (draft?.PendingPick is not { } action) { Reset(); return; }
         var turn = (draft.GameId, action.Id, draft.LocalPlayerCellId);
         if (_turn != turn)
         {
@@ -47,9 +47,9 @@ public sealed class AutoDraftController
             .Where(s => (favorites.Count == 0 || favorites.Contains(s.Champion.Id)) && s.HasConfidence).OrderByDescending(s => s.Score).ThenByDescending(s => s.Games).ThenBy(s => s.Champion.Id).FirstOrDefault();
         if (best == null) { Status = "No hay candidatos disponibles con estadísticas suficientes para esta posición."; return; }
         var remaining = draft.Timer?.RemainingMilliseconds(now);
-        if (remaining == 0) { Status = "El temporizador expiró; no se enviará una selección."; return; }
+        if (action.IsInProgress && remaining == 0) { Status = "El temporizador expiró; no se enviará una selección."; return; }
         int lockInSeconds = Math.Clamp(settings.AutoLockSeconds, 1, 30);
-        bool lastSecond = settings.AutoLockEnabled && remaining.HasValue && remaining.Value > 0 && remaining.Value <= lockInSeconds * 1000d;
+        bool lastSecond = action.IsInProgress && settings.AutoLockEnabled && remaining.HasValue && remaining.Value > 0 && remaining.Value <= lockInSeconds * 1000d;
         // The LCU sender revalidates the turn, hovered champion, availability and timer.
         bool complete = lastSecond;
         if (current == best.Champion.Id && !complete)

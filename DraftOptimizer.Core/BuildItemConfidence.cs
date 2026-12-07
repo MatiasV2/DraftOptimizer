@@ -6,7 +6,7 @@ public static class BuildItemConfidence
 {
     public const int MinimumGames = 200;
     public const double MaximumGap = .02;
-    private const int MejaisSoulstealerId = 3041;
+    internal const int MejaisSoulstealerId = 3041;
     public static List<BuildItemEvidence> RankWinning(IEnumerable<(int Id, double Winrate, int Games)> observations)
     {
         return Rank("winning", observations, includeAll: true).TakeWhile(item => item.ConfidenceLower > .50).ToList();
